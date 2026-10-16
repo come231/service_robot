@@ -1,0 +1,79 @@
+# 智能客服框架（单租户 · 可替换可组装）
+
+决策与选型见 `智能客服框架-需求与选型-v3.md`（当前有效版本）。
+模型接入（OpenAI 兼容协议）见 `智能客服框架-模型接入说明.md`。
+调研与可行性依据见 `智能客服核心技术调研报告.md`、`智能客服通用框架可行性分析.md`。
+
+```
+backend/    Python 3.12 · FastAPI · LangGraph · Qdrant · 采用 LangChain 公共接口
+            config/models.toml  生成与向量两层各选一家供应商（OpenAI 兼容协议）
+            .env                真 key 放这里（已 gitignore）
+frontend/   原生 Web Component（零构建）· model-viewer 3D 层
+docs 与决策 见根目录各 .md
+```
+
+## 跑起来
+
+```bash
+# 后端（端口 8123）
+cd backend
+PYTHONPATH=src ../.venv/Scripts/python.exe -m uvicorn app:app --port 8123
+
+# 前端（端口 8124，另开一个终端）
+cd frontend
+../.venv/Scripts/python.exe -m http.server 8124
+```
+
+- 原生 HTML 演示：http://127.0.0.1:8124/demo/plain.html
+- Vue 3 演示：http://127.0.0.1:8124/demo/vue3/index.html
+- SSE 解析器回归：http://127.0.0.1:8124/demo/test-parser.html
+
+```bash
+# 测试
+cd backend && ../.venv/Scripts/python.exe -m pytest -q      # 114 项
+```
+
+## 接真实模型（只差一个 key）
+
+```bash
+cd backend
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config show        # 现在在跑什么（key 打码）
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use llm deepseek
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use embedder ollama
+cp .env.example .env        # 填 DEEPSEEK_API_KEY=sk-xxxx
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config check --live  # 真连一次
+```
+
+没配 key / 本地服务没起来时，该层**自动退回占位实现并告警**（`GET /api/config` 可查原因），
+服务照常能起、对话照常能用。
+
+## 当前状态（已实测，非声称）
+
+| 项 | 状态 |
+|---|---|
+| 后端测试 | **114 通过 / 0 失败** |
+| SSE 解析器回归 | **7 通过 / 0 失败**（真实浏览器内执行） |
+| 端到端 | 浏览器 → SSE → LangGraph → 拒答/作答/转人工，**全部真跑通** |
+| 端到端（真实模型实现） | 真 uvicorn + 真 HTTP + 真 SSE，`token` 流式吐字 → `done` 带 citations |
+| 转人工 interrupt/resume | 已验证（挂起 → 提交人工回复 → 恢复） |
+| 扩展点 | 8 个，默认 17 个实现；`GET /api/extensions` 自描述 |
+| 模型接入 | 生成/向量两层各 2 个实现（占位 + OpenAI 兼容协议的真实实现），可自由切换供应商 |
+| 架构门禁 | 分层与依赖方向由 `tests/contract/test_layering.py` 强制 |
+
+## 已知缺口（不是「暂时」，是需要你决策）
+
+1. **还没配 key** —— 生成层默认是 `deepseek`（需要 `DEEPSEEK_API_KEY`），
+   向量层默认是本地 `ollama`+`bge-m3`（需要本机把 Ollama 起起来并 pull 模型）。
+   两者任一没就绪，该层就走占位实现并在 `/api/config` 与日志里如实说明。
+2. **`frontend/dist/robot.glb` 不存在** —— 等你提供模型。需要带命名动画 `Idle` / `Talk`。
+3. **拒答目前主要靠「空索引」触发**。默认实现下玩具夹具只有 1 个分块，向量召回几乎总是能返回东西，所以「低置信拒答」几乎不会命中。真实语料 + 阈值标定是二期的事。
+4. **无多租户**（已定为后续迭代，实测资料存于 v3 附录 A）。
+5. **`memory` 默认是进程内存**（`inproc`），违反高并发约束 H1，仅供开发。生产需换成 DB 实现。
+6. **没有评测集**：接上真模型后「答得对不对」仍然只能人工看（v3 风险 #7）。
+7. **供应商尚未热切换**：改配置需重启进程（理由见《模型接入说明》§8）。
+
+## 还没做的性能工程
+
+按决策：一期先把链路跑通，性能优化放后面。但已刻意避开妨碍高并发的写法：
+会话状态走 LangGraph checkpointer（非进程内存）、LLM/embedding 走 async、向量库走接口。
+缓存（H5）与降级（H6）只留了位置，未实现。

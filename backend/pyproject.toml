@@ -1,0 +1,24 @@
+[project]
+name = "cs-framework"
+version = "0.1.0"
+description = "单租户 · 可替换可组装的可插拔智能客服框架"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "langgraph",
+    "langchain-core==1.6.10",
+    "langchain-text-splitters==1.1.3",
+    "qdrant-client",
+    "rank-bm25",
+    "sse-starlette",
+    "langgraph-checkpoint-sqlite",
+    # OpenAI 兼容协议的客户端：所有厂商（DeepSeek/Qwen/GLM/Kimi/OpenAI/硅基流动/
+    # 火山方舟/Ollama/LM Studio/vLLM…）共用它，换厂商只改 config/models.toml。
+    # 精确锁版本，与 langchain-core 同样的理由：协议客户端换了，行为可能悄悄变。
+    "openai==3.31.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

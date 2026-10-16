@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-cs-bot · Vue 3 挂载</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: #f3f5f9; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  .wrap { width: 900px; max-width: 96vw; }
+  h1 { font-size: 15px; color: #64748b; font-weight: 500; margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  button { padding: 6px 12px; border: 1px solid #cbd5e1; background: #fff;
+           border-radius: 8px; cursor: pointer; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="app" class="wrap">
+  <h1>Vue 3 宿主 —— 组件与 Vue 完全解耦，不需要任何 Vue 包装</h1>
+  <div class="row">
+    <button v-for="q in presets" :key="q" @click="ask(q)">{{ q }}</button>
+  </div>
+  <!-- 注意：这是原生的自定义元素，Vue 只负责把它挂在模板里 -->
+  <ai-cs-bot
+    ref="bot"
+    :endpoint="endpoint"
+    :welcome="'您好，我可以回答售后相关问题。'"
+    :theme="theme"
+    model-src="../dist/robot.glb"
+    idle-animation="Idle"
+    talk-animation="Talk">
+  </ai-cs-bot>
+</div>
+
+<script type="module" src="../dist/ai-cs-bot.js"></script>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+  const { createApp, ref, onMounted } = Vue;
+
+  const app = createApp({
+    setup() {
+      const bot = ref(null);
+      const endpoint = 'http://127.0.0.1:8123/api/chat';
+      const theme = ref('light');
+      const presets = ['营业时间是几点', '退款怎么弄', '我要转人工'];
+
+      onMounted(() => {
+        console.log('[Vue] 组件的公开方法：',
+          Object.getOwnPropertyNames(Object.getPrototypeOf(bot.value)));
+      });
+
+      // Vue 侧不需要知道组件内部怎么实现，只调它的公开方法
+      const ask = (q) => bot.value && bot.value.send(q);
+      return { bot, endpoint, theme, presets, ask };
+    },
+    computed: {
+      nextTheme() { return this.theme === 'light' ? 'dark' : 'light'; },
+    },
+  });
+
+  // 关键一行：让 Vue 编译器别把 <ai-cs-*> 报成未注册组件
+  app.config.compilerOptions.isCustomElement = (tag) => tag.startsWith('ai-cs-');
+  app.mount('#app');
+</script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-cs-bot · 原生 HTML 挂载</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: #f3f5f9; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  .wrap { width: 900px; max-width: 96vw; }
+  h1 { font-size: 15px; color: #64748b; font-weight: 500; margin: 0 0 10px; }
+  code { background: #e8ecf3; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>宿主页面零依赖 —— 一个 <code>&lt;script&gt;</code> + 一个标签</h1>
+
+  <ai-cs-bot
+    endpoint="http://127.0.0.1:8123/api/chat"
+    title="智能客服（演示）"
+    welcome="您好，我可以回答售后相关问题。试试问「营业时间」，或说「我要转人工」。"
+    placeholder="请输入您的问题…"
+    model-src="../dist/robot.glb"
+    idle-animation="Idle"
+    talk-animation="Talk">
+  </ai-cs-bot>
+</div>
+
+<script type="module" src="../dist/ai-cs-bot.js"></script>
+<script>
+  // 演示用：把组件收到的 SSE 事件打到控制台，方便对照协议
+  document.addEventListener('DOMContentLoaded', () => {
+    const bot = document.querySelector('ai-cs-bot');
+    const send = bot.send.bind(bot);
+    bot.send = async (t) => { const r = await send(t); console.log('[SSE 事件]', r); return r; };
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>SSE 解析器回归</title>
+<style>body{font:14px/1.7 ui-monospace,Consolas,monospace;padding:20px;background:#0f1115;color:#d7dbe0}
+ .pass{color:#4ade80}.fail{color:#f87171}pre{background:#1a1e26;padding:10px;border-radius:8px;overflow:auto}
+ h2{font-size:15px;color:#93c5fd}#sum{font-size:16px;margin:16px 0}</style></head>
+<body>
+<h2>SSE 解析器回归（真实浏览器内执行）</h2>
+<div id="sum"></div>
+<pre id="out"></pre>
+<script type="module">
+import '../dist/ai-cs-bot.js';
+// 注意：customElements.get() 返回的**就是类本身**，再取 .constructor 会得到 Function
+const AiCsBot = customElements.get('ai-cs-bot');
+const { parseSSE, FRAME_SEP } = AiCsBot;
+
+const cases = [
+  {
+    name: 'CRLF 分隔（sse-starlette 的真实输出）',
+    input: 'event: token\r\ndata: {"thread_id":"T","text":"你好"}\r\n\r\n'
+         + 'event: done\r\ndata: {"thread_id":"T","stage":"answered"}\r\n\r\n',
+    expect: ['token', 'done'],
+  },
+  {
+    name: 'LF 分隔（兼容手写/其他实现）',
+    input: 'event: token\ndata: {"text":"a"}\n\nevent: refusal\ndata: {"reason":"no_hit","detail":"空"}\n\n',
+    expect: ['token', 'refusal'],
+  },
+  {
+    name: '跨 chunk 被截断的帧头（0.5 帧 + 0.5 帧冒烟）',
+    input: 'event: token\r\ndata: {"text":"x"}\r\n\r\nevent: handoff\r\ndata: {"reason":"人工"}\r\n\r\n',
+    expect: ['token', 'handoff'],
+  },
+  {
+    // SSE 规范：连续多个 data: 行用 \n 连接后才是完整 payload。
+    // 这里两行拼起来恰好是合法 JSON，所以必须能被解析成 {a:1,b:2} —— 拼错就会退化成文本。
+    name: '多行 data 按 SSE 规范拼接',
+    input: 'event: token\ndata: {"a":1,\ndata: "b":2}\n\n',
+    expect: ['token'],
+    check: (evs) => evs[0].data.a === 1 && evs[0].data.b === 2,
+  },
+  {
+    name: '非法 JSON 退化成 {text} 而不是抛错',
+    input: 'event: token\ndata: 这不是 JSON\n\n',
+    expect: ['token'],
+    check: (evs) => typeof evs[0].data.text === 'string',
+  },
+  {
+    name: '无 data 行的帧被丢弃',
+    input: ': 注释行\n\nevent: token\ndata: {"text":"ok"}\n\n',
+    expect: ['token'],
+  },
+  {
+    name: '解析出的 payload 字段可用',
+    input: 'event: refusal\r\ndata: {"thread_id":"T9","reason":"no_hit","detail":"检索结果为空","top_score":null}\r\n\r\n',
+    check: (evs) => evs[0].data.thread_id === 'T9'
+                && evs[0].data.reason === 'no_hit'
+                && evs[0].data.top_score === null,
+    expect: ['refusal'],
+  },
+];
+
+let pass = 0, fail = 0;
+const out = [];
+out.push('FRAME_SEP = ' + FRAME_SEP + '\n');
+for (const c of cases) {
+  let ok = true, why = '';
+  const evs = parseSSE(c.input);
+  const got = evs.map((e) => e.event);
+  if (JSON.stringify(got) !== JSON.stringify(c.expect)) {
+    ok = false; why = `事件序列 期望 ${JSON.stringify(c.expect)} 实际 ${JSON.stringify(got)}`;
+  }
+  if (ok && c.expectLen !== undefined && evs.length !== c.expectLen) {
+    ok = false; why = `事件数 期望 ${c.expectLen} 实际 ${evs.length}`;
+  }
+  if (ok && c.check && !c.check(evs)) { ok = false; why = 'payload 字段断言失败'; }
+  ok ? pass++ : fail++;
+  out.push(`${ok ? 'PASS' : 'FAIL'}  ${c.name}${why ? '  → ' + why : ''}`);
+}
+document.getElementById('out').textContent = out.join('\n');
+const s = document.getElementById('sum');
+s.innerHTML = `<span class="${fail ? 'fail' : 'pass'}">${pass} 通过 / ${fail} 失败</span>`;
+window.__RESULT__ = { pass, fail, log: out.join('\n') };
+</script>
+</body>
+</html>

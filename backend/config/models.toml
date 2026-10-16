@@ -1,0 +1,133 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 模型接入配置（OpenAI 兼容协议）—— 换厂商只改这个文件 + 填一个 key
+#
+#   · 任何提供 OpenAI 兼容接口的厂商都能接：DeepSeek / 通义千问 / 智谱 / Kimi /
+#     OpenAI / OpenRouter / 硅基流动 / 火山方舟 / Ollama / LM Studio / vLLM …
+#   · 「生成」与「向量」**分别**选供应商：很多家只有其中之一
+#     （例如 DeepSeek 只提供对话，不提供 embedding；本地 Ollama 两者都有）。
+#   · key 不写在这里。这里只写「去哪个环境变量取 key」，真 key 放 backend/.env：
+#         DEEPSEEK_API_KEY=sk-xxxx        （.env 已被 .gitignore 排除）
+#   · 命令行：
+#         python -m cs_framework.config show                查看当前生效（key 打码）
+#         python -m cs_framework.config providers           列出所有预设
+#         python -m cs_framework.config use llm qwen        切换生成供应商
+#         python -m cs_framework.config use embedder ollama 切换向量供应商
+#         python -m cs_framework.config check --live        真连一次，验 key 与模型名
+#   · 临时覆盖（不改文件）：CS_MODEL_LLM_MODEL / CS_MODEL_LLM_BASE_URL /
+#     CS_MODEL_LLM_API_KEY / CS_MODEL_LLM_PROVIDER / CS_MODEL_LLM_DIM …
+#     向量层把 LLM 换成 EMBEDDER 即可（CS_MODEL_EMBEDDER_MODEL 等）。
+#   · 下面每个预设里的 base_url 与模型名是「起手式」，各厂商改版频繁，
+#     接之前用 `check --live` 真连一次确认（它会打印实际厂商返回的错误）。
+# ─────────────────────────────────────────────────────────────────────────────
+
+# 当前启用哪两家（改这里，或命令行 `config use`）
+[active]
+llm = "deepseek"
+embedder = "ollama"
+
+# ── 云端 ─────────────────────────────────────────────────────────────────────
+[providers.deepseek]
+label = "DeepSeek 官方"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+llm_model = "deepseek-chat"        # 另有 deepseek-reasoner（思维链，回答里会带推理）
+embed_model = ""                   # 该家不提供 embedding 接口
+note = "只做生成。向量请另选一家（siliconflow / ollama / qwen）"
+
+[providers.qwen]
+label = "阿里云百炼（通义千问）"
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key_env = "DASHSCOPE_API_KEY"
+llm_model = "qwen-plus"
+embed_model = "text-embedding-v4"
+embed_dim = 1024
+note = "生成与向量都有；embedding 维度与模型名以当期文档为准"
+
+[providers.zhipu]
+label = "智谱 GLM"
+base_url = "https://open.bigmodel.cn/api/paas/v4"
+api_key_env = "ZHIPU_API_KEY"
+llm_model = "glm-4-plus"
+embed_model = "embedding-3"
+embed_dim = 2048
+note = "embedding-3 维度按 2048 记；若厂商改了维度，check 会自动纠正"
+
+[providers.moonshot]
+label = "月之暗面 Kimi"
+base_url = "https://api.moonshot.cn/v1"
+api_key_env = "MOONSHOT_API_KEY"
+llm_model = "moonshot-v1-8k"
+embed_model = ""
+note = "只做生成"
+
+[providers.siliconflow]
+label = "硅基流动 SiliconFlow"
+base_url = "https://api.siliconflow.cn/v1"
+api_key_env = "SILICONFLOW_API_KEY"
+llm_model = "deepseek-ai/DeepSeek-V3"
+embed_model = "BAAI/bge-m3"
+embed_dim = 1024
+note = "bge-m3 是多语种向量模型，中文客服场景常用"
+
+[providers.ark]
+label = "火山方舟（豆包）"
+base_url = "https://ark.cn-beijing.volces.com/api/v3"
+api_key_env = "ARK_API_KEY"
+llm_model = "doubao-1-5-pro-32k"
+embed_model = "doubao-embedding"
+embed_dim = 2560
+note = "方舟多数模型要填「推理接入点 ep-xxx」而不是模型名，以控制台为准"
+
+[providers.openai]
+label = "OpenAI 官方"
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+llm_model = "gpt-4o-mini"
+embed_model = "text-embedding-3-small"
+embed_dim = 1536
+note = "国内直连不通，需要出口"
+
+[providers.openrouter]
+label = "OpenRouter（一个 key 多模型）"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+llm_model = "deepseek/deepseek-chat"
+embed_model = ""
+note = "中转站能看到你的全部 prompt，敏感数据别走"
+
+# ── 本地 ─────────────────────────────────────────────────────────────────────
+[providers.ollama]
+label = "本地 Ollama"
+base_url = "http://127.0.0.1:11434/v1"
+api_key_env = ""                   # 本地不需要 key
+llm_model = "qwen2.5:7b"
+embed_model = "bge-m3"
+embed_dim = 1024
+note = "不需要 key；先 `ollama pull bge-m3` 把模型拉下来"
+
+[providers.lmstudio]
+label = "本地 LM Studio"
+base_url = "http://127.0.0.1:1234/v1"
+api_key_env = ""
+llm_model = "local-model"
+embed_model = "text-embedding-bge-m3"
+embed_dim = 1024
+note = "LM Studio 里要手动开 Server 并加载模型"
+
+[providers.vllm]
+label = "自建 vLLM / Xinference"
+base_url = "http://127.0.0.1:8000/v1"
+api_key_env = ""
+llm_model = "Qwen2.5-7B-Instruct"
+embed_model = "bge-m3"
+embed_dim = 1024
+note = "内网部署：base_url 换成你的服务地址；需要 key 就填 api_key_env 或 CS_MODEL_*_API_KEY"
+
+# ── 兜底：任何其他兼容服务 ────────────────────────────────────────────────────
+[providers.custom]
+label = "自定义（任意 OpenAI 兼容服务）"
+base_url = ""
+api_key_env = "CS_MODEL_CUSTOM_API_KEY"
+llm_model = ""
+embed_model = ""
+note = "直接填 base_url 与模型名；也可以用环境变量临时覆盖"
