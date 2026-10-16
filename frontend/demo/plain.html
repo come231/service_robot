@@ -10,6 +10,7 @@
   .wrap { width: 900px; max-width: 96vw; }
   h1 { font-size: 15px; color: #64748b; font-weight: 500; margin: 0 0 10px; }
   code { background: #e8ecf3; padding: 1px 5px; border-radius: 4px; }
+  .hint { font-size: 12.5px; color: #64748b; line-height: 1.7; margin: 12px 2px 0; }
 </style>
 </head>
 <body>
@@ -23,8 +24,16 @@
     placeholder="请输入您的问题…"
     model-src="../dist/robot.glb"
     idle-animation="Idle"
-    talk-animation="Talk">
+    talk-animation="Talk"
+    think-animation="Thinking"
+    sorry-animation="Apologize"
+    load-timeout="60000">
   </ai-cs-bot>
+  <p class="hint">
+    当前的 <code>robot.glb</code> 还没有命名动画，四个状态会自动改用 CSS 反馈
+    （说话轻浮动 / 思考呼吸 / 出错轻抖）。模型补上 <code>Idle</code>、<code>Talk</code> 等命名动画后，
+    本页不用改一行代码就会切成真动画。
+  </p>
 </div>
 
 <script type="module" src="../dist/ai-cs-bot.js"></script>

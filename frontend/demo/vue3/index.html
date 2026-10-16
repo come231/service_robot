@@ -9,9 +9,10 @@
          background: #f3f5f9; font-family: system-ui, "Microsoft YaHei", sans-serif; }
   .wrap { width: 900px; max-width: 96vw; }
   h1 { font-size: 15px; color: #64748b; font-weight: 500; margin: 0 0 10px; }
-  .row { display: flex; gap: 8px; margin-bottom: 10px; }
+  .row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
   button { padding: 6px 12px; border: 1px solid #cbd5e1; background: #fff;
            border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .err { color: #b91c1c; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -19,6 +20,7 @@
   <h1>Vue 3 宿主 —— 组件与 Vue 完全解耦，不需要任何 Vue 包装</h1>
   <div class="row">
     <button v-for="q in presets" :key="q" @click="ask(q)">{{ q }}</button>
+    <button @click="theme = (theme === 'light' ? 'dark' : 'light')">切换主题（{{ theme }}）</button>
   </div>
   <!-- 注意：这是原生的自定义元素，Vue 只负责把它挂在模板里 -->
   <ai-cs-bot
@@ -26,41 +28,89 @@
     :endpoint="endpoint"
     :welcome="'您好，我可以回答售后相关问题。'"
     :theme="theme"
-    model-src="../dist/robot.glb"
+    model-src="../../dist/robot.glb"
     idle-animation="Idle"
-    talk-animation="Talk">
+    talk-animation="Talk"
+    think-animation="Thinking"
+    sorry-animation="Apologize"
+    load-timeout="60000">
   </ai-cs-bot>
 </div>
 
-<script type="module" src="../dist/ai-cs-bot.js"></script>
-<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<!-- ⚠ 本页在 demo/vue3/ 下，比 demo/ 深一层：所有相对路径都要 ../../ -->
+<script type="module" src="../../dist/ai-cs-bot.js"></script>
+
 <script>
-  const { createApp, ref, onMounted } = Vue;
+/**
+ * Vue 本地优先：内网/离线环境只靠 vendor/ 也能跑，缺本地副本才回退 CDN。
+ *
+ * （2026-10 修：本页原先写 `../dist/...`，在 /demo/vue3/ 下解析成 /demo/dist/…，
+ *  脚本 404，整页静默空白 —— 相对路径是相对**页面**解析的，不是相对 dist/。
+ *  同一个坑在 plain.html 上也踩过一次，见该文件注释。）
+ */
+(function () {
+  var LOCAL = '../../vendor/vue-3.5.44.global.prod.js';
+  var CDN = 'https://unpkg.com/vue@3/dist/vue.global.prod.js';
+  var app = document.getElementById('app');
 
-  const app = createApp({
-    setup() {
-      const bot = ref(null);
-      const endpoint = 'http://127.0.0.1:8123/api/chat';
-      const theme = ref('light');
-      const presets = ['营业时间是几点', '退款怎么弄', '我要转人工'];
+  function fail(msg) {
+    var p = document.createElement('p');
+    p.className = 'err';
+    p.textContent = msg;
+    app.insertBefore(p, app.firstChild);
+  }
 
-      onMounted(() => {
-        console.log('[Vue] 组件的公开方法：',
-          Object.getOwnPropertyNames(Object.getPrototypeOf(bot.value)));
-      });
+  function boot() {
+    if (!window.Vue) return fail('Vue 未加载：把 vue.global.prod.js 放进 frontend/vendor/，或检查网络。');
+    if (!customElements.get('ai-cs-bot')) {
+      fail('组件脚本未加载（应请求 ../../dist/ai-cs-bot.js，请检查路径与控制台 404）。');
+    }
 
-      // Vue 侧不需要知道组件内部怎么实现，只调它的公开方法
-      const ask = (q) => bot.value && bot.value.send(q);
-      return { bot, endpoint, theme, presets, ask };
-    },
-    computed: {
-      nextTheme() { return this.theme === 'light' ? 'dark' : 'light'; },
-    },
-  });
+    const { createApp, ref, onMounted } = Vue;
 
-  // 关键一行：让 Vue 编译器别把 <ai-cs-*> 报成未注册组件
-  app.config.compilerOptions.isCustomElement = (tag) => tag.startsWith('ai-cs-');
-  app.mount('#app');
+    const vueApp = createApp({
+      setup() {
+        const bot = ref(null);
+        const endpoint = 'http://127.0.0.1:8123/api/chat';
+        const theme = ref('light');
+        const presets = ['营业时间是几点', '退款怎么弄', '我要转人工'];
+
+        onMounted(() => {
+          console.log('[Vue] 组件的公开方法：',
+            Object.getOwnPropertyNames(Object.getPrototypeOf(bot.value)));
+          // 3D 层就绪（模型可交互 / 已降级）时才值得调整布局
+          const robot = bot.value && bot.value.shadowRoot.querySelector('ai-cs-robot');
+          if (robot) {
+            robot.addEventListener('robot-ready', (e) => {
+              console.log('[Vue] 3D 层就绪：', e.detail);
+            }, { once: true });
+          }
+        });
+
+        // Vue 侧不需要知道组件内部怎么实现，只调它的公开方法
+        const ask = (q) => bot.value && bot.value.send(q);
+        return { bot, endpoint, theme, presets, ask };
+      },
+    });
+
+    // 关键一行：让 Vue 编译器别把 <ai-cs-*> 报成未注册组件
+    vueApp.config.compilerOptions.isCustomElement = (tag) => tag.startsWith('ai-cs-');
+    vueApp.mount('#app');
+  }
+
+  var s = document.createElement('script');
+  s.src = LOCAL;
+  s.onload = boot;
+  s.onerror = function () {
+    console.warn('[demo] 本地 Vue 缺失，回退 CDN：', CDN);
+    var t = document.createElement('script');
+    t.src = CDN;
+    t.onload = boot;
+    t.onerror = function () { fail('Vue 本地与 CDN 都拿不到，本页无法运行。'); };
+    document.head.appendChild(t);
+  };
+  document.head.appendChild(s);
+})();
 </script>
 </body>
 </html>

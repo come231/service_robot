@@ -21,6 +21,8 @@ venv/
 # 模型建议走 Git LFS 或发 Release 附件；要纳入时先讨论再加
 Robot/
 images/
+# 前端要用的模型本体（83MB）：放这里供本地演示，但不入库（同上理由）
+frontend/dist/*.glb
 
 # 前端（未来 npm 包化时用得上）
 node_modules/

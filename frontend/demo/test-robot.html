@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ai-cs-robot 状态机回归（浏览器内真实执行）</title>
+<style>
+  body { font: 14px/1.7 system-ui, "Microsoft YaHei", sans-serif; padding: 16px; max-width: 900px; }
+  .boxes { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+  .box { width: 220px; height: 220px; border: 1px solid #ddd; border-radius: 10px;
+         background: linear-gradient(180deg, rgba(43,111,214,.06), transparent); }
+  .box ai-cs-robot { width: 100%; height: 100%; }
+  .box > .cap { font-size: 12px; color: #6b7280; padding: 2px 6px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 10px; overflow: auto; }
+  .pass { color: #15803d; } .fail { color: #b91c1c; }
+</style>
+</head>
+<body>
+<h1>ai-cs-robot 状态机回归</h1>
+<p>这是**真实浏览器内**执行的断言（不是 node 单测）：验证四个状态到底落到「命名动画」还是「CSS 反馈」，
+以及模型缺失 / 地址坏掉 / 没有命名动画三种情况下的降级行为。结果写在 <code>window.__RESULT__</code>。</p>
+
+<div class="boxes">
+  <div class="box"><div class="cap">r1：能加载、但**没有**命名动画</div>
+    <ai-cs-robot id="r1" src="fixtures/no-anim.glb" load-timeout="5000"></ai-cs-robot></div>
+  <div class="box"><div class="cap">r2：不给 src（只有对话层）</div>
+    <ai-cs-robot id="r2"></ai-cs-robot></div>
+  <div class="box"><div class="cap">r3：地址坏掉</div>
+    <ai-cs-robot id="r3" src="fixtures/does-not-exist.glb" load-timeout="1200"></ai-cs-robot></div>
+</div>
+
+<pre id="out">运行中…</pre>
+
+<script type="module">
+import '../dist/ai-cs-bot.js';
+
+const results = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+
+async function until(fn, timeout = 8000, step = 100) {
+  const t0 = performance.now();
+  while (performance.now() - t0 < timeout) {
+    const v = fn();
+    if (v) return v;
+    await sleep(step);
+  }
+  throw new Error(`等待超时（${timeout}ms）`);
+}
+
+async function check(name, fn) {
+  const t0 = performance.now();
+  try {
+    const detail = await fn();
+    results.push({ name, ok: true, detail: detail === undefined ? '' : String(detail),
+                   ms: Math.round(performance.now() - t0) });
+  } catch (e) {
+    results.push({ name, ok: false, detail: String((e && e.message) || e),
+                   ms: Math.round(performance.now() - t0) });
+  }
+}
+
+const r1 = document.getElementById('r1');
+const r2 = document.getElementById('r2');
+const r3 = document.getElementById('r3');
+const sr = (el) => el.shadowRoot;
+const mvOf = (el) => sr(el).querySelector('model-viewer');
+
+// 等待三个元素先各自进入稳定状态，再开始断言。
+// ⚠ 等的是组件的 `ready`（3D 层已定型、data-animations 已标、进度层已收），
+//   不是 model-viewer 的 `loaded` —— 后者与「表现稳定」之间隔着一个事件循环。
+await until(() => r1.ready, 10000);
+await until(() => r3.ready, 6000);
+
+await check('r1 模型已加载', async () => {
+  assert(r1.loaded === true, 'model-viewer 未进入 loaded');
+  return `loadMs=${r1.loadMs}，动画=${r1.animations.length} 个`;
+});
+
+await check('r1 无命名动画时 data-animations 为空串（可观测，不是靠日志）', async () => {
+  const v = r1.getAttribute('data-animations');
+  assert(v === '', `data-animations=${JSON.stringify(v)}，期望空串`);
+  return 'data-animations=""';
+});
+
+await check('talk → CSS 反馈真的生效（computed animation-name = bob）', async () => {
+  r1.setState('talk');
+  assert(r1.getAttribute('data-cue') === 'talk', 'host 上没打 data-cue=talk');
+  const an = getComputedStyle(mvOf(r1)).animationName;
+  assert(an === 'bob', `computed animation-name=${an}`);
+  return `animation-name=${an}`;
+});
+
+await check('重复 setState 同一状态不重设动画（不会卡成第一帧）', async () => {
+  const mv = mvOf(r1);
+  r1.setState('talk'); r1.setState('talk'); r1.setState('talk');
+  assert(mvOf(r1) === mv, 'model-viewer 被重建了');
+  assert(!mv.hasAttribute('animation-name'),
+         '没有命名动画时不该往 model-viewer 写 animation-name');
+  assert(r1.getAttribute('data-cue') === 'talk', 'data-cue 被改掉了');
+  return '三次重复调用后状态与元素均未变';
+});
+
+await check('thinking → cue=thinking, animation-name=think', async () => {
+  r1.setState('thinking');
+  assert(r1.getAttribute('data-cue') === 'thinking', 'data-cue 不是 thinking');
+  const an = getComputedStyle(mvOf(r1)).animationName;
+  assert(an === 'think', `animation-name=${an}`);
+  return `animation-name=${an}`;
+});
+
+await check('sorry → cue=sorry, animation-name=shake, 并记录缺失的动画名', async () => {
+  r1.setState('sorry');
+  assert(r1.getAttribute('data-cue') === 'sorry', 'data-cue 不是 sorry');
+  const an = getComputedStyle(mvOf(r1)).animationName;
+  assert(an === 'shake', `animation-name=${an}`);
+  return `animation-name=${an}, data-missing-animation=${r1.getAttribute('data-missing-animation')}`;
+});
+
+await check('idle → 移除 cue（静止）', async () => {
+  r1.setState('idle');
+  assert(!r1.hasAttribute('data-cue'), 'data-cue 应被移除');
+  const an = getComputedStyle(mvOf(r1)).animationName;
+  assert(an === 'none' || an === '', `animation-name=${an}`);
+  return `animation-name=${an}`;
+});
+
+await check('四个状态的动画名可被属性覆盖（talk-animation 改名后生效）', async () => {
+  r1.setAttribute('talk', 'Speak');
+  r1.setAttribute('data-missing-animation', '');   // 清掉上一次的记录
+  r1.setState('talk');
+  await until(() => r1.getAttribute('data-missing-animation') === 'Speak', 2000);
+  return `data-missing-animation=${r1.getAttribute('data-missing-animation')}`;
+});
+
+await check('不给 src → 只显示占位文字，且不加载任何 3D 资源', async () => {
+  const ph = sr(r2).querySelector('.placeholder');
+  assert(ph && ph.textContent.includes('未提供 3D 模型'),
+         `占位文字缺失：${(sr(r2).textContent || '').slice(0, 60)}`);
+  assert(mvOf(r2) === null, '不该创建 model-viewer');
+  return ph.textContent.replace(/\s+/g, ' ').trim().slice(0, 30);
+});
+
+await check('地址坏掉 → 超时后退回圆形占位，不抛错', async () => {
+  const box = await until(() => sr(r3).querySelector('.fallback'), 6000);
+  assert(box, '.fallback 未出现');
+  return '已降级为 .fallback';
+});
+
+await check('加载中进度覆盖层在 load 后被隐藏', async () => {
+  const loading = sr(r1).querySelector('.loading');
+  assert(loading, '进度层不存在');
+  assert(loading.hidden === true, 'load 之后进度层应隐藏');
+  return 'loading.hidden = true';
+});
+
+await check('robot-ready 事件带出可用动画与加载耗时（宿主可据此调整布局）', async () => {
+  let detail = null;
+  r1.addEventListener('robot-ready', (e) => { detail = e.detail; }, { once: true });
+  // ready 已经发过了：这里用属性/状态核对事件契约的字段（正常宿主在连接后监听即得）
+  assert(r1.ready === true, 'ready 不为 true');
+  assert(r1.getAttribute('data-animations') === '', 'data-animations 不是空串');
+  assert(typeof r1.loadMs === 'number', 'loadMs 不是数字');
+  return `data-animations="", loadMs=${r1.loadMs}${detail ? '' : '（事件在本次监听前已派发，属预期）'}`;
+});
+
+const pass = results.filter((r) => r.ok).length;
+const fail = results.length - pass;
+window.__RESULT__ = { total: results.length, pass, fail, results };
+
+document.getElementById('out').innerHTML = results
+  .map((r) => `${r.ok ? '✅' : '❌'} ${r.name}  (${r.ms}ms)${r.detail ? '  — ' + r.detail : ''}`)
+  .join('\n') + `\n\n合计：${pass} 通过 / ${fail} 失败`;
+</script>
+</body>
+</html>

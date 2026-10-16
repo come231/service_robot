@@ -7,6 +7,7 @@
  *     （token / tool_call / handoff / refusal / done / error）。
  *  2. 分两层：对话层必须，3D 层按需 —— 不传 model-src 就不加载任何 3D 资源。
  *  3. 3D 加载失败不得影响对话（降级为纯文字客服）。
+ *  4. **模型没有命名动画时也必须看得出状态**（当前模型就是这种情况，见 _playNamedOrFallback）。
  *
  * 提供两个自定义元素：
  *  <ai-cs-robot>  只负责 3D 形象，可被外部单独使用/驱动
@@ -97,7 +98,8 @@ const ROBOT_STYLE = `
   :host([hidden]) { display: none; }
   .stage { position: relative; width: 100%; height: 100%; min-height: 120px;
            display: flex; align-items: center; justify-content: center; }
-  model-viewer { width: 100%; height: 100%; background: transparent; --poster-color: transparent; }
+  model-viewer { width: 100%; height: 100%; background: transparent; --poster-color: transparent;
+                 transform-origin: 50% 88%; }
   .placeholder { font: 13px/1.6 system-ui, sans-serif; color: #98a2b3; text-align: center;
                  padding: 12px; }
   .fallback { width: 72px; height: 72px; border-radius: 50%;
@@ -105,15 +107,51 @@ const ROBOT_STYLE = `
               box-shadow: 0 6px 20px rgba(43,111,214,.35); }
   .fallback.talk { animation: pulse .9s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+
+  /* 加载进度：模型可能很大（当前 83MB），不能留一块空白让人以为坏了 */
+  .loading { position: absolute; inset: 0; display: flex; flex-direction: column;
+             align-items: center; justify-content: center; gap: 10px;
+             font: 12px/1.5 system-ui, sans-serif; color: #98a2b3;
+             pointer-events: none; }
+  .loading .bar { width: 60%; max-width: 220px; height: 4px; border-radius: 2px;
+                  background: rgba(127,127,127,.25); overflow: hidden; }
+  .loading .bar > i { display: block; height: 100%; width: 0;
+                      background: #2b6fd6; transition: width .2s ease-out; }
+  .loading[hidden] { display: none; }
+
+  /* 命名动画缺失时的可见反馈 —— 模型是静态的，也得分得出「在说话 / 在思考 / 出错了」。
+     有真动画时不会叠加这些（见 _playNamedOrFallback）。 */
+  @keyframes bob   { 0%,100% { transform: translateY(0) scale(1); }
+                     50%     { transform: translateY(-3%) scale(1.012); } }
+  @keyframes think { 0%,100% { filter: saturate(.65) brightness(.96); transform: scale(1); }
+                     50%     { filter: saturate(1.05) brightness(1.04); transform: scale(.988); } }
+  @keyframes shake { 0%,100% { transform: translateX(0); }
+                     20%     { transform: translateX(-2.5%); }
+                     40%     { transform: translateX(2.5%); }
+                     60%     { transform: translateX(-1.5%); }
+                     80%     { transform: translateX(1%); } }
+  :host([data-cue="talk"]) model-viewer     { animation: bob 1.1s ease-in-out infinite; }
+  :host([data-cue="thinking"]) model-viewer { animation: think 1.6s ease-in-out infinite; }
+  :host([data-cue="sorry"]) model-viewer    { animation: shake .7s ease-in-out 2; }
+  :host([data-cue="sorry"]) .fallback       { animation: shake .7s ease-in-out 2; }
+  @media (prefers-reduced-motion: reduce) {
+    :host([data-cue]) model-viewer, :host([data-cue]) .fallback,
+    .fallback.talk { animation: none; }
+  }
 `;
 
 /**
- * <ai-cs-robot src="robot.glb" idle="Idle" talk="Talk" state="idle">
+ * <ai-cs-robot src="robot.glb" idle="Idle" talk="Talk"
+ *               think="Thinking" sorry="Apologize" state="idle">
+ *
  * state 取值：idle | talk | thinking | sorry —— 由外部（或 ai-cs-bot）驱动。
+ * 每个状态对应一个**命名动画**；模型里没有该名字时自动改用 CSS 反馈，
+ * 并在控制台说明缺哪个名字（每个名字只提示一次），不静默什么都不做。
  */
 class AiCsRobot extends HTMLElement {
   static get observedAttributes() {
-    return ['src', 'idle', 'talk', 'state', 'model-viewer-url'];
+    return ['src', 'idle', 'talk', 'think', 'sorry', 'state', 'model-viewer-url',
+            'load-timeout'];
   }
 
   constructor() {
@@ -123,45 +161,128 @@ class AiCsRobot extends HTMLElement {
       <div class="stage" part="stage"></div>`;
     this._stage = this.shadowRoot.querySelector('.stage');
     this._building = false;
+    this._applied = null;          // 已应用的状态：只在**变化**时动它
+    this._warnedMissing = new Set();
+    this._lastProgress = 0;
+    this._progressSeenAt = 0;
+    this._renderStartedAt = 0;
+    this._loadedAt = null;
+    this._ready = false;
   }
 
   connectedCallback() { this._render(); }
   disconnectedCallback() { /* 不销毁单例 loader */ }
 
-  attributeChangedCallback() { if (this.isConnected) this._render(); }
-
-  /** 供外部驱动：robot.setState('talk') */
-  setState(state) {
-    this.setAttribute('state', state);
+  attributeChangedCallback(name) {
+    if (!this.isConnected) return;
+    if (name === 'state') { this._applyState(); return; }
+    this._applied = null;
+    this._render();
   }
 
+  /** 供外部驱动：robot.setState('talk') */
+  setState(state) { this.setAttribute('state', state); }
+
+  get state() { return this.getAttribute('state') || 'idle'; }
   get animations() {
     const mv = this.shadowRoot.querySelector('model-viewer');
     return (mv && mv.availableAnimations) || [];
   }
-
-  /** 命名动画优先；没有就退回 CSS 脉冲，保证「说话」总有一个可见反馈。 */
-  _playNamedOrFallback(name, fallbackClass) {
+  get loaded() {
     const mv = this.shadowRoot.querySelector('model-viewer');
-    if (!mv) return;
-    const has = (mv.availableAnimations || []).includes(name);
-    if (has) {
+    return !!(mv && mv.loaded);
+  }
+  /** 加载耗时（毫秒）；未加载完返回 null —— 用来看「模型多大代价」。 */
+  get loadMs() { return this._loadedAt; }
+
+  /**
+   * 3D 层是否已定型（模型可交互 / 已降级为占位 / 本来就没给模型）。
+   *
+   * ⚠ 它与 `model-viewer.loaded` 不是同一个时刻：`loaded` 变 true 时，
+   * 本组件还没把 `data-animations` 标好、进度层也还没收掉。
+   * 宿主与测试要等「表现已稳定」，就等 `ready`（或 `robot-ready` 事件）。
+   */
+  get ready() { return this._ready === true; }
+
+  _markReady(detail) {
+    if (this._ready) return;
+    this._ready = true;
+    this.dispatchEvent(new CustomEvent('robot-ready', { detail, bubbles: true, composed: true }));
+  }
+
+  /** 各状态对应的命名动画名（宿主可用属性覆盖）。 */
+  _animNameFor(state) {
+    const names = {
+      idle: this.getAttribute('idle') || 'Idle',
+      talk: this.getAttribute('talk') || 'Talk',
+      thinking: this.getAttribute('think') || 'Thinking',
+      sorry: this.getAttribute('sorry') || 'Apologize',
+    };
+    return names[state] || null;
+  }
+
+  /**
+   * 应用当前 state。
+   * ⚠ 只在状态**变化**时执行：每收到一个 token 都重设 animation-name
+   *   会让 model-viewer 反复重头播同一段动画（表现为「说话动画一直卡在第一帧」）。
+   */
+  _applyState() {
+    const state = this.state;
+    if (state === this._applied) return;
+    this._applied = state;
+    this._playNamedOrFallback(this._animNameFor(state), state);
+  }
+
+  /** 命名动画优先；没有就退回 CSS 反馈，保证状态总是可见的。 */
+  _playNamedOrFallback(name, state) {
+    const mv = this.shadowRoot.querySelector('model-viewer');
+    const box = this.shadowRoot.querySelector('.fallback');
+    const avail = (mv && mv.availableAnimations) || [];
+    const has = !!name && avail.includes(name);
+
+    if (mv && has) {
       mv.setAttribute('animation-name', name);
       try { mv.play(); } catch (_) { /* 交互动画需用户手势，忽略 */ }
-      return;
+      this._setCue(null);
+    } else {
+      // 没有真动画 → 用 CSS 把状态表达出来；并如实说明缺哪个命名动画。
+      // idle 不打 cue（静止就是没有额外动作，避免「数据属性看着像在动」）
+      this._setCue(state === 'idle' ? null : state);
+      if (mv && mv.loaded && !this._warnedMissing.has(name)) {
+        this._warnedMissing.add(name);
+        console.warn(
+          `[ai-cs-bot] 模型里没有命名动画 ${JSON.stringify(name)}（现有：` +
+          `${avail.length ? avail.join(', ') : '无'}），状态「${state}」改用 CSS 反馈。` +
+          '模型导出时带上该命名动画，本组件会自动切换，无需改代码。');
+        this.setAttribute('data-missing-animation', String(name));
+      }
     }
-    const box = this.shadowRoot.querySelector('.fallback');
-    if (box) box.classList.toggle(fallbackClass, true);
+    if (box) box.classList.toggle('talk', state === 'talk');
+  }
+
+  _setCue(state) {
+    if (state) this.setAttribute('data-cue', state);
+    else this.removeAttribute('data-cue');
+  }
+
+  _reportAnimations(mv) {
+    const avail = (mv && mv.availableAnimations) || [];
+    this.setAttribute('data-animations', avail.join(','));
+    if (!avail.length) {
+      console.warn('[ai-cs-bot] 模型不含任何命名动画：待机/说话/思考/出错将用 CSS 反馈。' +
+                   '按《v3》§4.5，模型需要至少 Idle 与 Talk 两段命名动画。');
+    }
   }
 
   async _render() {
     const src = this.getAttribute('src');
-    const state = this.getAttribute('state') || 'idle';
 
     if (!src) {
       // 没给模型：画一个占位，不影响任何东西
       this._stage.innerHTML = `<div class="placeholder">未提供 3D 模型<br>
         <span style="opacity:.7">设置 model-src 即可启用机器人形象</span></div>`;
+      this._applyState();
+      this._markReady({ loaded: false, animations: [], mode: 'no-src' });
       return;
     }
 
@@ -185,43 +306,77 @@ class AiCsRobot extends HTMLElement {
         const f = document.createElement('div');
         f.className = 'fallback';
         this._stage.appendChild(f);
+        this._applyState();
+        this._markReady({ loaded: false, animations: [], mode: 'no-model-viewer' });
         return;
       }
+
       const mv = document.createElement('model-viewer');
       mv.setAttribute('src', src);
       mv.setAttribute('camera-controls', '');
       mv.setAttribute('interaction-prompt', 'none');
       mv.setAttribute('exposure', '1');
       mv.setAttribute('disable-zoom', '');
-      const degradeToFallback = () => {
+      mv.setAttribute('loading', 'eager');       // 形象在首屏，别懒加载
+
+      const loading = document.createElement('div');
+      loading.className = 'loading';
+      loading.innerHTML = '<div class="bar"><i></i></div><div class="pct">加载模型 0%</div>';
+      const bar = loading.querySelector('i');
+      const pct = loading.querySelector('.pct');
+
+      const degradeToFallback = (why) => {
         // 3D 挂了也不能留一块空白，更不能影响对话
+        console.warn('[ai-cs-bot] 3D 模型不可用，退回占位：', why);
         this._stage.innerHTML = '';
         const f = document.createElement('div');
         f.className = 'fallback';
         this._stage.appendChild(f);
+        this._applied = null;
+        this._applyState();
+        this._markReady({ loaded: false, animations: [], mode: 'model-failed', why: String(why) });
       };
-      mv.addEventListener('error', () => {
-        console.warn('[ai-cs-bot] 3D 模型加载失败，退回占位：', mv.getAttribute('src'));
-        degradeToFallback();
+
+      mv.addEventListener('error', () => degradeToFallback(mv.getAttribute('src')));
+
+      mv.addEventListener('progress', (e) => {
+        const p = Math.round(((e.detail && e.detail.totalProgress) || 0) * 100);
+        this._lastProgress = p;
+        this._progressSeenAt = Date.now();
+        bar.style.width = `${p}%`;
+        pct.textContent = `加载模型 ${p}%`;
       });
-      // model-viewer 对 404 不总触发 error 事件，再兜一层超时检查
-      setTimeout(() => {
-        if (!mv.loaded && this._stage.contains(mv)) degradeToFallback();
-      }, 4000);
+
+      mv.addEventListener('load', () => {
+        this._loadedAt = Date.now() - this._renderStartedAt;
+        loading.hidden = true;
+        this._reportAnimations(mv);
+        this._applied = null;                    // load 之前收到的状态现在才真正生效
+        this._applyState();
+        this._markReady({ loaded: true, animations: (mv.availableAnimations || []).slice(),
+                          loadMs: this._loadedAt, mode: 'model' });
+      });
+
+      // model-viewer 对 404 不总触发 error 事件，再兜一层超时检查。
+      // ⚠ 大模型可能要几十秒：只在「一点进展都没有」时才判失败，
+      //   否则会把「还在下」误判成「坏了」（83MB 的模型必然撞上这个过程）。
+      const budget = Number(this.getAttribute('load-timeout') || 30000);
+      const watch = setInterval(() => {
+        if (!this._stage.contains(mv) || mv.loaded) { clearInterval(watch); return; }
+        const stalledFor = Date.now() - (this._progressSeenAt || this._renderStartedAt);
+        if (stalledFor >= budget) {
+          clearInterval(watch);
+          degradeToFallback(
+            `${budget}ms 内没有任何加载进展（已下到 ${this._lastProgress}%）：${src}`);
+        }
+      }, 1000);
+
+      this._renderStartedAt = Date.now();
       await customElements.whenDefined('model-viewer');
       this._stage.appendChild(mv);
+      this._stage.appendChild(loading);
     }
-
-    const idle = this.getAttribute('idle') || 'Idle';
-    const talk = this.getAttribute('talk') || 'Talk';
-    const mv = this.shadowRoot.querySelector('model-viewer');
-    if (!mv) return;
-    if (state === 'talk') this._playNamedOrFallback(talk, 'talk');
-    else if (state === 'idle') {
-      const box = this.shadowRoot.querySelector('.fallback');
-      if (box) box.classList.remove('talk');
-      this._playNamedOrFallback(idle, 'idle');
-    }
+    this._applyState();
   }
 }
 
@@ -272,13 +427,15 @@ const BOT_STYLE = `
 `;
 
 /**
- * <ai-cs-bot endpoint="/api/chat" model-src="/assets/robot.glb"
- *            idle-animation="Idle" talk-animation="Talk" title="智能客服">
+ * <ai-cs-bot endpoint="/api/chat" model-src="../dist/robot.glb"
+ *            idle-animation="Idle" talk-animation="Talk"
+ *            think-animation="Thinking" sorry-animation="Apologize" title="智能客服">
  */
 class AiCsBot extends HTMLElement {
   static get observedAttributes() {
-    return ['endpoint', 'model-src', 'idle-animation', 'talk-animation', 'title', 'theme',
-            'placeholder', 'welcome'];
+    return ['endpoint', 'model-src', 'idle-animation', 'talk-animation',
+            'think-animation', 'sorry-animation', 'title', 'theme',
+            'placeholder', 'welcome', 'talk-hold-ms'];
   }
 
   constructor() {
@@ -322,10 +479,15 @@ class AiCsBot extends HTMLElement {
     const src = this.getAttribute('model-src');
     if (src) {
       this._robot.setAttribute('src', src);
+      // 四个状态各自的命名动画名；模型里缺哪个就自动退回 CSS 反馈
       this._robot.setAttribute('idle', this.getAttribute('idle-animation') || 'Idle');
       this._robot.setAttribute('talk', this.getAttribute('talk-animation') || 'Talk');
+      this._robot.setAttribute('think', this.getAttribute('think-animation') || 'Thinking');
+      this._robot.setAttribute('sorry', this.getAttribute('sorry-animation') || 'Apologize');
       const u = this.getAttribute('model-viewer-url');
       if (u) this._robot.setAttribute('model-viewer-url', u);
+      const t = this.getAttribute('load-timeout');
+      if (t) this._robot.setAttribute('load-timeout', t);
       this.shadowRoot.querySelector('.avatar').style.display = '';
     } else {
       this.shadowRoot.querySelector('.avatar').style.display = 'none';
@@ -363,6 +525,7 @@ class AiCsBot extends HTMLElement {
     cursor();
     const seen = [];
     let handedOff = false;
+    let failed = false;
 
     try {
       const res = await fetch(endpoint, {
@@ -393,15 +556,32 @@ class AiCsBot extends HTMLElement {
       botEl.classList.remove('cursor');
       if (!botEl.textContent) botEl.remove();
     } catch (err) {
+      failed = true;
       botEl.classList.remove('cursor');
       if (!botEl.textContent) botEl.remove();
       this._bubble('error', `连接失败：${err.message}`);
+      // 连不上也是「出错」，得看得见 —— 之前这条路径直接掉进 finally 被 idle 抹掉了
+      this._robot.setState('sorry');
     } finally {
       this._busy = false;
       this._form.querySelector('button').disabled = false;
-      this._robot.setState('idle');
+      if (!failed) this._settleToIdle();
     }
     return seen;
+  }
+
+  /**
+   * 回到 idle，但**先让「说话」停留一小会儿**。
+   *
+   * 为什么需要：占位/小模型下整轮回答可能 5ms 就流完了，`finally` 立刻切 idle
+   * 会把「说话」状态压成看不见（真接了带 Talk 动画的模型更糟：动画刚起就被切掉）。
+   * 这里按「最后一个 token 之后至少停留 talk-hold-ms」收尾，新 token 会取消这个定时。
+   */
+  _settleToIdle() {
+    const hold = Number(this.getAttribute('talk-hold-ms') || 700);
+    const since = this._lastTokenAt ? Date.now() - this._lastTokenAt : hold;
+    clearTimeout(this._idleTimer);
+    this._idleTimer = setTimeout(() => this._robot.setState('idle'), Math.max(0, hold - since));
   }
 
   _apply(ev, botEl) {
@@ -410,6 +590,8 @@ class AiCsBot extends HTMLElement {
     switch (ev.event) {
       case 'token':
         botEl.textContent += d.text || '';
+        this._lastTokenAt = Date.now();
+        clearTimeout(this._idleTimer);            // 还在吐字：取消待切 idle 的定时器
         this._robot.setState('talk');
         break;
       case 'tool_call':
@@ -434,6 +616,7 @@ class AiCsBot extends HTMLElement {
         botEl.classList.remove('cursor');
         if (!botEl.textContent) botEl.remove();
         this._bubble('error', `服务异常：${d.message || '未知错误'}`);
+        this._robot.setState('sorry');
         break;
       case 'done':
         botEl.classList.remove('cursor');

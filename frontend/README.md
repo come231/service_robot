@@ -10,7 +10,9 @@
 <ai-cs-bot endpoint="http://127.0.0.1:8123/api/chat"
            model-src="../dist/robot.glb"
            idle-animation="Idle"
-           talk-animation="Talk"></ai-cs-bot>
+           talk-animation="Talk"
+           think-animation="Thinking"
+           sorry-animation="Apologize"></ai-cs-bot>
 ```
 
 ## 两个元素
@@ -26,9 +28,26 @@
 |---|---|---|
 | `endpoint` | ✅ | 后端会话地址；**这是与后端的唯一耦合点** |
 | `model-src` | ✕ | GLB/glTF 地址。**不传则完全不加载 3D 资源**，只有对话层 |
-| `idle-animation` / `talk-animation` | ✕ | GLB 内的**命名动画**名，默认 `Idle` / `Talk` |
+| `idle-animation` / `talk-animation` / `think-animation` / `sorry-animation` | ✕ | GLB 内的**命名动画**名，默认 `Idle` / `Talk` / `Thinking` / `Apologize` |
+| `load-timeout` | ✕ | 判定「加载没有任何进展」的毫秒数，默认 30000。**只在完全没进展时才降级**，不会把「还在下」误判成「坏了」 |
+| `talk-hold-ms` | ✕ | 「说话」状态至少停留多久（默认 700）。见下文「为什么要留尾」 |
 | `model-viewer-url` | ✕ | 覆盖 model-viewer 的 CDN 地址（**内网/离线环境必须用它指向本地副本**） |
 | `title` / `welcome` / `placeholder` / `theme` | ✕ | 外观 |
+
+## 只读接口（宿主/测试用）
+
+| 成员 | 含义 |
+|---|---|
+| `robot.ready` | 3D 层是否已定型（模型可交互 / 已降级 / 本来没给模型） |
+| `robot-ready` 事件 | 与 `ready` 同时机派发，`detail` 带 `{loaded, animations, loadMs, mode}` |
+| `robot.loaded` / `robot.loadMs` | `model-viewer` 的加载状态 / 加载耗时（毫秒） |
+| `robot.animations` | 模型内可用的命名动画名 |
+| `robot.getAttribute('data-animations')` | 同上（DOM 可直接读，便于自动化断言） |
+| `robot.getAttribute('data-missing-animation')` | 最近一次因为「模型里没有该命名动画」而退回 CSS 的名字 |
+
+> ⚠ `robot.ready` 与 `model-viewer.loaded` **不是同一时刻**：`loaded` 刚变 true 时，
+> 组件还没收掉进度层、也还没写 `data-animations`。要等「表现稳定」就等 `ready`。
+> （这条是测试里真踩到的竞态，已固化成用例。）
 
 ## 与后端解耦的方式
 
@@ -38,17 +57,50 @@
 |---|---|---|
 | `token` | 增量文本 | 追加渲染 + 切 3D 到「说话」 |
 | `tool_call` | 正在调用 function | 展示进度 + 3D 切「思考」 |
-| `handoff` | 转人工 | 提示已转接 |
-| `refusal` | **拒答** | 黄色虚线气泡，**不伪装成正常回答** |
+| `handoff` | 转人工 | 提示已转接 + 切回「待机」 |
+| `refusal` | **拒答** | 黄色虚线气泡，**不伪装成正常回答** + 切「出错」 |
 | `done` | 结束 | 渲染引用出处（若带 `citations`） |
-| `error` | 错误 | 红色气泡，不暴露内部细节 |
+| `error` | 错误 | 红色气泡，不暴露内部细节 + 切「出错」 |
 
 每帧都带 `thread_id`，所以前端从任意一帧就能拿到续话所需的会话 ID。
 
-## 3D 的两个降级
+## 四个状态怎么落地（当前模型的关键点）
+
+```
+state → 模型里有该命名动画？ 有 → setAttribute('animation-name', 名字) + play()
+                            没有 → 打 data-cue="<state>"，由 CSS 表现
+```
+
+CSS 反馈（`data-cue` 驱动，样式在 `dist/ai-cs-bot.js` 的 `ROBOT_STYLE` 里）：
+
+| 状态 | 效果 |
+|---|---|
+| `talk` | 轻微上下浮动 + 1.2% 缩放，1.1s 循环 |
+| `thinking` | 缓慢呼吸（饱和度/亮度） |
+| `sorry` | 左右轻抖两次后停 |
+| `idle` | 无额外动作 |
+
+**为什么必须有这一层**：`frontend/dist/robot.glb` 目前**一个命名动画都没有**
+（1.5M 三角面、无骨骼，见下节）。没有这层的话，模型能显示但四个状态全都「静悄悄」，
+使用者会以为组件坏了。现在：模型加载成功但缺动画时，控制台明确说缺哪个名字，
+DOM 上留 `data-missing-animation` 可查，界面上有 CSS 反馈可看。
+模型导出时补上 `Idle` / `Talk` 等命名动画后，**不改一行代码**就会自动切成真动画。
+
+另外两个刻意的行为：
+
+- **只在状态变化时动 3D**。每收到一个 token 都重设 `animation-name` 会让动画反复重头播
+  （表现为「说话动画卡在第一帧」），所以状态机做了去重。
+- **「说话」留尾 `talk-hold-ms`**。占位/小模型下整轮回答可能 5ms 就流完，`finally` 立刻切
+  `idle` 会把「说话」压成看不见。现在保证最后一个 token 之后至少停留 700ms。
+
+## 3D 的四个降级（都打 warn，都不影响对话）
 
 1. **不传 `model-src`**：3D 层完全不加载，只有对话。
-2. **model-viewer 或模型加载失败**：打一条 warn，退成 CSS 圆形占位 + 「说话」脉冲动画，**对话不受影响**。
+2. **model-viewer 脚本加载失败**：退成 CSS 圆形占位。
+3. **模型加载失败 / `load-timeout` 内毫无进展**：退成圆形占位；`talk` 会在圆上脉冲。
+4. **模型加载成功但没有命名动画**：正常显示模型，状态改用 CSS 反馈（见上）。
+
+加载期间显示进度条与百分比。**83MB 的模型不能留一块空白** —— 否则看起来就是「坏了」。
 
 ## 本地验证
 
@@ -58,11 +110,49 @@ cd backend && PYTHONPATH=src ../.venv/Scripts/python.exe -m uvicorn app:app --po
 
 # 前端
 cd frontend && ../.venv/Scripts/python.exe -m http.server 8124
-# 浏览器打开 http://127.0.0.1:8124/demo/plain.html
+
+#   http://127.0.0.1:8124/demo/plain.html        原生 HTML 挂载（3D + 真后端）
+#   http://127.0.0.1:8124/demo/vue3/index.html   Vue 3 挂载（Vue 与 3D 都走本地 vendor）
+#   http://127.0.0.1:8124/demo/test-parser.html  SSE 解析器回归（7 项，浏览器内执行）
+#   http://127.0.0.1:8124/demo/test-robot.html   状态机与降级回归（12 项，浏览器内执行）
 ```
 
-## 尚未做（等你给模型）
+## 相对路径的一条硬规矩
 
-- `frontend/dist/robot.glb` 还不存在 —— 模型到位后放进 `dist/`，或把 `model-src` 指向实际路径。
-- 模型需要含命名动画 `Idle` / `Talk`（见《需求分析与技术选型 v3》§4.5）。
+`model-src` 与 `<script src>` 都是**相对页面**解析的，不是相对 `dist/`：
+
+| 页面 | 正确写法 |
+|---|---|
+| `demo/plain.html` | `../dist/robot.glb`、`../dist/ai-cs-bot.js` |
+| `demo/vue3/index.html`（深一层） | `../../dist/robot.glb`、`../../dist/ai-cs-bot.js` |
+
+这条踩过两次：第一次是 `plain.html` 写成 `robot.glb`（被请求成 `/demo/robot.glb`）；
+第二次是 `vue3/index.html` 写 `../dist/...`（被请求成 `/demo/dist/...`，脚本 404，
+整页静默空白）。所以 vue3 页里加了一条自检：组件脚本没加载就在页面上写红字，不再装作没事。
+
+`frontend/vendor/` 里的第三方文件（model-viewer、Vue）见 `vendor/VENDOR.md`。
+
+`test-robot.html` 的 12 项断言覆盖：加载成功但无命名动画、四状态 CSS 反馈真的生效
+（比对 `getComputedStyle(...).animationName`，不是只看属性）、重复 `setState` 不重设动画、
+缺动画时记录名字、不给 `src`、地址坏掉、进度层在 load 后隐藏、`robot-ready` 契约。
+结果写在 `window.__RESULT__`（可用浏览器工具直接读，不需要人工看图）。
+
+## 当前模型状态（`dist/robot.glb`，本机实测）
+
+| 项 | 值 |
+|---|---|
+| 文件 | 83,017,148 字节（≈79MB 二进制 + 35MB 未压缩 PNG 贴图） |
+| 导出 | Khronos glTF Blender I/O v4.0.43 |
+| 命名动画 | **0 个**（待补 `Idle` / `Talk` / 可选 `Thinking` / `Apologize`） |
+| 骨骼 | **无**（skins = 0） |
+| 几何 | 1 个 mesh / 1 个 node，约 1,499,546 三角面 |
+| 尺寸 | `getDimensions()` = 0.85 × 1.12 × 0.78（Y 轴为高 1.12 米，朝向正确） |
+| 加载耗时 | 约 1.5–2.4 秒（localhost；79MB 传输 241ms，其余是解析与首帧） |
+
+模型侧待办：补骨骼 + 命名动画；减面到 3–8 万、贴图降到 1–2K 并转 WebP/KTX2、
+再走 Draco/meshopt —— 否则移动端不现实。模型本体**未入库**（83MB，见根 `.gitignore`）。
+
+## 尚未做
+
 - npm 包化留到迭代阶段。
+- 无「口型同步」：那需要专门的口型动画或 viseme 驱动，属模型侧的事，不是组件的事。

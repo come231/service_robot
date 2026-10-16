@@ -27,6 +27,7 @@ cd frontend
 - 原生 HTML 演示：http://127.0.0.1:8124/demo/plain.html
 - Vue 3 演示：http://127.0.0.1:8124/demo/vue3/index.html
 - SSE 解析器回归：http://127.0.0.1:8124/demo/test-parser.html
+- 3D 状态机与降级回归：http://127.0.0.1:8124/demo/test-robot.html
 
 ```bash
 # 测试
@@ -53,8 +54,10 @@ PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config check --live  
 |---|---|
 | 后端测试 | **114 通过 / 0 失败** |
 | SSE 解析器回归 | **7 通过 / 0 失败**（真实浏览器内执行） |
+| 3D 状态机与降级回归 | **12 通过 / 0 失败**（真实浏览器内执行，`demo/test-robot.html`） |
 | 端到端 | 浏览器 → SSE → LangGraph → 拒答/作答/转人工，**全部真跑通** |
 | 端到端（真实模型实现） | 真 uvicorn + 真 HTTP + 真 SSE，`token` 流式吐字 → `done` 带 citations |
+| 3D 形象 | `dist/robot.glb` 已就位并加载成功（83MB / 约 1.5–2.4s）；**无命名动画，四态暂用 CSS 反馈** |
 | 转人工 interrupt/resume | 已验证（挂起 → 提交人工回复 → 恢复） |
 | 扩展点 | 8 个，默认 17 个实现；`GET /api/extensions` 自描述 |
 | 模型接入 | 生成/向量两层各 2 个实现（占位 + OpenAI 兼容协议的真实实现），可自由切换供应商 |
@@ -65,12 +68,17 @@ PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config check --live  
 1. **还没配 key** —— 生成层默认是 `deepseek`（需要 `DEEPSEEK_API_KEY`），
    向量层默认是本地 `ollama`+`bge-m3`（需要本机把 Ollama 起起来并 pull 模型）。
    两者任一没就绪，该层就走占位实现并在 `/api/config` 与日志里如实说明。
-2. **`frontend/dist/robot.glb` 不存在** —— 等你提供模型。需要带命名动画 `Idle` / `Talk`。
+2. **模型缺命名动画** —— `dist/robot.glb` 一个命名动画都没有（也没有骨骼），
+   所以「说话/思考/出错」目前是 CSS 反馈而非真动画。补上 `Idle` / `Talk`
+   后不改代码即自动切换（详见 `frontend/README.md`）。
+   另外 83MB / 150 万三角面 / 35MB 贴图对移动端不现实，需要减面与压缩。
 3. **拒答目前主要靠「空索引」触发**。默认实现下玩具夹具只有 1 个分块，向量召回几乎总是能返回东西，所以「低置信拒答」几乎不会命中。真实语料 + 阈值标定是二期的事。
 4. **无多租户**（已定为后续迭代，实测资料存于 v3 附录 A）。
 5. **`memory` 默认是进程内存**（`inproc`），违反高并发约束 H1，仅供开发。生产需换成 DB 实现。
 6. **没有评测集**：接上真模型后「答得对不对」仍然只能人工看（v3 风险 #7）。
 7. **供应商尚未热切换**：改配置需重启进程（理由见《模型接入说明》§8）。
+8. **模型本体与参考图未入库**（`Robot/`、`images/`、`frontend/dist/*.glb` 已 gitignore）：
+   83MB 单文件进 git 历史后很难清。要入库建议走 Git LFS 或发 Release 附件。
 
 ## 还没做的性能工程
 
