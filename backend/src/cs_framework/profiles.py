@@ -19,7 +19,7 @@ from typing import Any
 
 from .config import (ModelConfig, collection_namespace, effective_problems,
                      load_model_config)
-from .errors import mask_secret
+from .errors import ModelConfigError, mask_secret
 from .pipeline import PipelineConfig
 from .registry import Registry
 
@@ -56,6 +56,16 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     # 3 检索
     r.register("retriever", "hybrid", HybridRetriever, note="dense + BM25 的 RRF 融合")
     r.register("retriever", "dense_only", DenseOnlyRetriever, note="只走向量召回")
+    from .impl.store_memory import MemoryStore
+    from .impl.store_milvus import MilvusStore
+    from .impl.store_qdrant import QdrantStore
+
+    r.register("vectorstore", "qdrant", QdrantStore,
+               note="Qdrant：默认进程内内存（开发），可指向服务端")
+    r.register("vectorstore", "milvus", MilvusStore,
+               note="Milvus：真实服务（Docker 里的 milvus-standalone）")
+    r.register("vectorstore", "memory", MemoryStore,
+               note="进程内暴力扫描：仅测试/临时演示，重启即丢")
     r.register("reranker", "identity", IdentityCompressor, note="只截断不重排")
     r.register("reranker", "dedup", DedupCompressor, note="去重后截断")
     # 4 生成
@@ -109,18 +119,25 @@ class Stack:
     model_config: ModelConfig | None
     llm_kwargs: dict[str, Any] = field(default_factory=dict)
     embedder_kwargs: dict[str, Any] = field(default_factory=dict)
+    store_kwargs: dict[str, Any] = field(default_factory=dict)
     namespace: str = ""
     warnings: list[str] = field(default_factory=list)
 
     def __repr__(self) -> str:
-        """**故意覆盖默认 repr**：llm_kwargs/embedder_kwargs 里带着真实 key，
-        谁在排查时 print(stack) 或打了个日志，都不该把 key 写进日志文件。"""
+        """**故意覆盖默认 repr**：kwargs 里带着真实 key / token，
+        谁在排查时 print(stack) 或打了个日志，都不该把密钥写进日志文件。"""
 
         def safe(d: dict[str, Any]) -> dict[str, Any]:
-            return {k: (mask_secret(v) if k == "api_key" else v) for k, v in d.items()}
+            # 只对**字符串**脱敏：kwargs 里还有 requires_key=True 这类布尔量，
+            # 按 key 名一刀切会把 bool 塞进 mask_secret（len(True) 直接抛 TypeError）——
+            # 而这个 repr 恰恰是在排查问题时才会被调到的地方。
+            return {k: (mask_secret(v) if isinstance(v, str) and ("key" in k or "token" in k)
+                        else v)
+                    for k, v in d.items()}
 
         return (f"Stack(config={self.config}, llm_kwargs={safe(self.llm_kwargs)}, "
                 f"embedder_kwargs={safe(self.embedder_kwargs)}, "
+                f"store_kwargs={safe(self.store_kwargs)}, "
                 f"namespace={self.namespace!r}, warnings={self.warnings!r})")
 
     def pipeline(self, *, client: Any = None):
@@ -129,13 +146,15 @@ class Stack:
         return RagPipeline(self.registry, self.config, client=client,
                            llm_kwargs=self.llm_kwargs,
                            embedder_kwargs=self.embedder_kwargs,
+                           store_kwargs=self.store_kwargs,
                            namespace=self.namespace or None)
 
 
 def build_stack(*, model_config: ModelConfig | None = None,
                 with_tricky: bool = False, with_models: bool = True,
                 force_placeholders: bool = False,
-                probe_local_services: bool = True) -> Stack:
+                probe_local_services: bool = True,
+                vectorstore_kind: str | None = None) -> Stack:
     """按配置决定每一层用真实模型还是占位实现，并如实给出告警。
 
     两条硬规则：
@@ -145,6 +164,8 @@ def build_stack(*, model_config: ModelConfig | None = None,
       * **本地**服务（Ollama / LM Studio / vLLM）在装配时探一次端口。没起来就退回
         占位实现并说明原因 —— 否则第一条用户消息才会暴露「连不上」，那时候
         看到的现象是「答不出」，与真实原因隔了一层。
+
+    `vectorstore_kind`：显式覆盖向量库后端（测试要「不碰 Docker」时用 memory/qdrant）。
     """
     warnings: list[str] = []
     cfg = model_config
@@ -172,12 +193,41 @@ def build_stack(*, model_config: ModelConfig | None = None,
             why = "；".join(problems) or "已按参数强制使用占位实现"
             warnings.append(f"{ROLE_CN[role]}层退回占位实现（{getattr(config, role)}）：{why}")
 
+    # ── 向量库：与模型不同，它不是「可随便替换的层」，所以默认不静默降级 ──────────
+    store = cfg.vectorstore
+    store_kwargs = store.factory_kwargs()
+    config.vectorstore = store.kind
+    if vectorstore_kind:
+        kind = vectorstore_kind.lower()
+        if kind not in ("milvus", "qdrant", "memory"):
+            raise ModelConfigError(f"vectorstore_kind 只能是 milvus/qdrant/memory，收到 {kind!r}")
+        config.vectorstore = kind
+        store_kwargs = {"collection": store.collection}
+    elif store.kind == "milvus":
+        from .config import local_endpoint_reachable
+
+        if not local_endpoint_reachable(store.milvus_uri):
+            reason = (f"Milvus 连不上：{store.milvus_uri} —— 先确认容器在跑"
+                      "（`docker ps | findstr milvus`；没起就 `docker start milvus-standalone`）")
+            if store.on_unreachable == "memory":
+                warnings.append(
+                    f"{reason}。已按 [vectorstore].on_unreachable=memory 退回**进程内内存库**："
+                    "检索能跑，但**数据不持久**、重启即丢，别当成 Milvus 在用。")
+                config.vectorstore = "memory"
+                store_kwargs = {"collection": store.collection}
+            else:
+                warnings.append(
+                    f"{reason}。当前 on_unreachable=fail，所以启动会失败（这是刻意的："
+                    "静默换成内存库会让人以为数据进了 Milvus）。"
+                    "确实要用临时内存库请设 on_unreachable=\"memory\"。")
+
     return Stack(
         registry=registry,
         config=config,
         model_config=cfg,
         llm_kwargs=cfg.llm.factory_kwargs() if real["llm"] else {},
         embedder_kwargs=cfg.embedder.factory_kwargs() if real["embedder"] else {},
+        store_kwargs=store_kwargs,
         namespace=collection_namespace(cfg.embedder) if real["embedder"] else "",
         warnings=warnings,
     )

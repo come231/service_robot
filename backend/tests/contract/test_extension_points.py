@@ -40,14 +40,25 @@ def build(key: str, name: str, registry, fake_provider=None):
         target = FIXTURE if name == "local_dir" else FIXTURE / "faq.md"
         return registry.create(key, name, path=str(target))
     if key == "retriever":
-        return registry.create(key, name, client=QdrantClient(":memory:"),
-                               embedder=HashEmbeddings())
+        # 召回器只认向量库契约：用离线可跑的 memory 实现，契约测试不依赖 Docker
+        store = registry.create("vectorstore", "memory", collection="contract_probe", dim=256)
+        return registry.create(key, name, store=store, embedder=HashEmbeddings())
+    if key == "vectorstore":
+        if name == "milvus" and not _milvus_up():
+            pytest.skip("Milvus 未运行，跳过该实现的契约检查（其余实现仍会跑）")
+        return registry.create(key, name, collection="contract_probe", dim=8)
     if name == "openai":
         # 真实现走真 HTTP（本地假上游），只把地址与 key 换掉
         assert fake_provider is not None, "openai 实现需要 fake_provider"
         return registry.create(key, name, base_url=fake_provider.base_url, api_key=FAKE_KEY,
                                model="fake-model" if key == "llm" else "fake-embed")
     return registry.create(key, name)
+
+
+def _milvus_up(uri: str = "http://127.0.0.1:19530") -> bool:
+    from cs_framework.config import local_endpoint_reachable
+
+    return local_endpoint_reachable(uri)
 
 
 # ── 各扩展点的契约检查 ──────────────────────────────────────────────────
@@ -78,6 +89,46 @@ def _check_retriever(obj):
     assert isinstance(hits, list) and hits, "召回必须返回非空 list[Document]"
     assert all(isinstance(d, Document) for d in hits)
     assert hits[0].metadata.get("_score") is not None, "必须回填 _score 供上层构造 Retrieved"
+
+
+def _check_vectorstore(obj):
+    """向量库契约：建、写、查、数、自报家门、删。
+
+    这里刻意用 8 维小向量：形状对就行，不关心语义（语义由 embedder 负责）。
+    """
+    obj.drop()
+    obj.ensure()
+    obj.ensure()                                   # 幂等：重复调用不得报错
+    vecs = [[1.0] + [0.0] * 7, [0.0, 1.0] + [0.0] * 6, [0.0] * 7 + [1.0]]
+    payloads = [{"page_content": f"doc{i}", "metadata": {"doc_id": f"d#{i}"}}
+                for i in range(3)]
+    written = obj.upsert([1, 2, 3], vecs, payloads)
+    assert written == 3, f"upsert 应写入 3 条，实际 {written}"
+    assert obj.count() == 3, f"count 应为 3，实际 {obj.count()}"
+
+    hits = obj.query([1.0] + [0.0] * 7, 2)
+    assert hits, "query 必须返回结果"
+    assert len(hits) <= 2, "必须尊重 limit"
+    assert all(len(h) == 3 for h in hits), "每项必须是 (id, score, payload)"
+    scores = [h[1] for h in hits]
+    assert scores == sorted(scores, reverse=True), f"分数必须降序（越大越相关）：{scores}"
+    assert hits[0][2].get("page_content"), "payload 里必须能取回 page_content"
+
+    desc = obj.describe()
+    for field in ("kind", "collection", "dim"):
+        assert desc.get(field), f"describe() 必须自报 {field}：{desc}"
+
+    # 维度守卫：写入错维度必须报错，不得静默
+    try:
+        obj.upsert([9], [[0.0] * (obj.dim + 1)], [{"page_content": "bad", "metadata": {}}])
+        raise AssertionError("写入错维度向量时必须报错")
+    except (ValueError, Exception) as e:  # noqa: BLE001 —— 具体异常类型由实现决定
+        if isinstance(e, AssertionError):
+            raise
+        assert "维度" in str(e) or "dim" in str(e).lower(), f"报错必须说明维度问题：{e}"
+
+    obj.drop()
+    assert obj.count() == 0, "drop 之后 count 必须为 0"
 
 
 def _check_reranker(obj):
@@ -123,6 +174,7 @@ CHECKS = {
     "splitter": _check_splitter,
     "embedder": _check_embedder,
     "retriever": _check_retriever,
+    "vectorstore": _check_vectorstore,
     "reranker": _check_reranker,
     "llm": _check_llm,
     "tool": _check_tool,

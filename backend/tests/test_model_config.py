@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 import pytest
@@ -68,16 +69,24 @@ embed_model = "bge-m3"
 
 # ── 仓库自带的配置本身要能解析 ──────────────────────────────────────────────
 def test_shipped_config_parses_and_defaults_are_sane():
-    cfg = load_model_config(root=REPO)
+    """仓库自带的配置必须能解析，且默认值符合预期。
+
+    read_env_files=False：**不读 backend/.env**，否则本机真 key 会进测试
+    （测试不该依赖、也不该碰到真凭据）。
+    """
+    cfg = load_model_config(root=REPO, read_env_files=False)
     assert cfg.source and cfg.source.name == "models.toml"
-    assert "deepseek" in cfg.providers and "ollama" in cfg.providers
+    assert "deepseek" in cfg.providers and "qwen" in cfg.providers
     assert cfg.llm.provider == "deepseek"
-    assert cfg.embedder.provider == "ollama"
-    # Ollama 是本地服务：不需要 key，所以「没配任何 key」时它是就绪的
-    assert cfg.embedder.ready, cfg.embedder.problems
-    assert not cfg.llm.ready
+    assert cfg.embedder.provider == "qwen", "向量默认走阿里云百炼（Qwen3-Embedding）"
+    assert cfg.embedder.model == "text-embedding-v4"
+    assert cfg.vectorstore.kind == "milvus", "默认接真实向量库 Milvus"
+    assert cfg.vectorstore.collection == "kb"
+    # 两个远程供应商都需要 key，所以「没配 key」时都应该如实报缺
+    assert not cfg.llm.ready and not cfg.embedder.ready
     assert any("DEEPSEEK_API_KEY" in p and ".env" in p for p in cfg.llm.problems), \
         cfg.llm.problems
+    assert any("DASHSCOPE_API_KEY" in p for p in cfg.embedder.problems), cfg.embedder.problems
 
 
 def test_every_shipped_preset_has_a_complete_shape():
@@ -248,11 +257,23 @@ def test_namespace_is_safe_for_qdrant_and_distinguishes_models(tmp_path):
     p = write_toml(tmp_path, TWO_PROVIDERS)
     cfg = load_model_config(p, env={"BETA_API_KEY": "k-1234567890"}, read_env_files=False)
     ns = collection_namespace(cfg.embedder)
-    assert ns and all(c.isalnum() or c in "-_" for c in ns), ns
+    # 只允许 [A-Za-z0-9_]：Milvus 的集合名不接受连字符（Qdrant 接受），按最严的来
+    assert ns and re.fullmatch(r"[A-Za-z0-9_]+", ns), ns
+    assert "-" not in ns and ns != ""
     renamed = load_model_config(p, env={"BETA_API_KEY": "k-1234567890",
                                         "CS_MODEL_EMBEDDER_MODEL": "BAAI/bge-m3"},
                                 read_env_files=False)
     assert collection_namespace(renamed.embedder) != ns, "换模型必须换集合"
+
+
+def test_namespace_from_the_real_defaults_is_milvus_legal():
+    """按仓库默认配置（qwen/text-embedding-v4）算出来的集合名必须能被 Milvus 接受。
+
+    这条是被真 Milvus 拒过的：`kb__qwen-text-embedding-v4-1024` 里的连字符不合法。
+    """
+    cfg = load_model_config(root=REPO, read_env_files=False)
+    ns = collection_namespace(cfg.embedder)
+    assert re.fullmatch(r"[A-Za-z0-9_]+", ns), f"{ns!r} 含非法字符"
 
 
 # ── 真连自检 ────────────────────────────────────────────────────────────────

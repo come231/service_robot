@@ -37,17 +37,31 @@ class ResumeRequest(BaseModel):
 
 class IndexRequest(BaseModel):
     path: str
+    recreate: bool = False       # true = 先删集合再写（避免旧点成为幽灵文档）
 
 
 def _make_lifespan(pipeline, kb_path: str):
     from contextlib import asynccontextmanager
 
+    import logging
+
+    logger = logging.getLogger("cs_framework")
+
     @asynccontextmanager
     async def lifespan(app):
         try:
-            pipeline.index([kb_path])
-        except Exception:
-            pass          # 夹具不存在时保持空索引 —— 这正是拒答要覆盖的路径
+            report = pipeline.index([kb_path])
+            app.state.index_report = {"documents": report.documents, "chunks": report.chunks,
+                                      "sources": report.sources}
+            app.state.index_error = None
+        except Exception as e:                        # noqa: BLE001
+            # 夹具不存在（空知识库 = 拒答主路径）与「向量库/模型出错」是两回事，
+            # 但都不该让服务起不来。**必须留痕**：否则界面只会表现成「什么都答不出」，
+            # 而真实原因（比如集合名不合法）被彻底吞掉 —— 这正是踩过的坑。
+            app.state.index_error = events.safe_error(e)
+            app.state.index_report = None
+            logger.warning("[索引] 启动索引失败（服务继续，检索结果会是空的）：%s",
+                           app.state.index_error, exc_info=True)
         yield
 
     return lifespan
@@ -60,11 +74,13 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
               checkpointer_kind: str | None = None,
               model_config=None,
               with_models: bool = True,
-              force_placeholders: bool = False) -> FastAPI:
+              force_placeholders: bool = False,
+              vectorstore_kind: str | None = None) -> FastAPI:
     """装配应用。
 
     * 默认路径：`build_stack()` 读 config/models.toml → 两层各自决定真实模型或占位。
     * 显式传入 registry / config 时（测试与实验用）：走老路径，不做模型装配。
+    * `vectorstore_kind`：覆盖向量库后端（测试要「不碰 Docker」时用 memory/qdrant）。
     """
     if client is None:
         from qdrant_client import QdrantClient
@@ -74,7 +90,8 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
     stack = None
     if registry is None and config is None:
         stack = build_stack(model_config=model_config, with_models=with_models,
-                            force_placeholders=force_placeholders)
+                            force_placeholders=force_placeholders,
+                            vectorstore_kind=vectorstore_kind)
         registry = stack.registry
         pipeline = stack.pipeline(client=client)
         for w in stack.warnings:
@@ -106,16 +123,20 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
     def _models_snapshot() -> dict:
         cfg = app.state.model_config
-        if cfg is None:
-            return {"llm": {"provider": None, "ready": False},
-                    "embedder": {"provider": None, "ready": False},
-                    "hint": "未装配模型配置（走占位实现）"}
-        return {
-            role: {"provider": cfg.by_role(role).provider,
-                   "model": cfg.by_role(role).model or None,
-                   "ready": cfg.by_role(role).ready}
-            for role in ("llm", "embedder")
-        }
+        snap = {role: {"provider": None, "ready": False} for role in ("llm", "embedder")}
+        snap["vectorstore"] = {"kind": pipeline.config.vectorstore, "ready": True}
+        if cfg is not None:
+            for role in ("llm", "embedder"):
+                snap[role] = {"provider": cfg.by_role(role).provider,
+                              "model": cfg.by_role(role).model or None,
+                              "ready": cfg.by_role(role).ready}
+            snap["vectorstore"] = {"kind": pipeline.config.vectorstore,
+                                   "configured": cfg.vectorstore.kind,
+                                   "ready": cfg.vectorstore.ready,
+                                   "endpoint": cfg.vectorstore.endpoint or "（进程内）"}
+        elif stack is None:
+            snap["hint"] = "未装配模型配置（走占位实现）"
+        return snap
 
     # ── 自描述：可组装性的对外体现 ───────────────────────────────────────
     @app.get("/api/health")
@@ -131,17 +152,30 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
     @app.get("/api/config")
     def model_settings() -> dict:
-        """当前模型配置（key 已打码）+ 未就绪原因 + 装配告警。
+        """当前模型与向量库配置（key 已打码）+ 未就绪原因 + 装配告警。
 
-        前端/运维不用猜现在到底在跑真模型还是占位：这里如实说。
+        前端/运维不用猜现在到底在跑真模型还是占位、数据进了 Milvus 还是内存：这里如实说。
         """
         cfg = app.state.model_config
         return {
             "active": cfg.describe() if cfg else None,
-            "pipeline": {"llm": pipeline.config.llm if hasattr(pipeline, "config") else None,
-                         "embedder": pipeline.config.embedder if hasattr(pipeline, "config") else None},
+            "pipeline": pipeline.describe(),
+            "store": pipeline.store.describe() if hasattr(pipeline.store, "describe") else {},
             "warnings": list(stack.warnings) if stack else [],
         }
+
+    @app.get("/api/store/stats")
+    def store_stats() -> dict:
+        """向量库实况：后端种类、集合名、维度、当前条数、上次索引结果/失败原因。"""
+        desc = pipeline.store.describe() if hasattr(pipeline.store, "describe") else {}
+        try:
+            desc["count"] = pipeline.store.count()
+        except Exception as e:  # noqa: BLE001 —— 统计拿不到不该变成 500
+            desc["count"] = None
+            desc["count_error"] = events.safe_error(e)
+        desc["last_index"] = getattr(app.state, "index_report", None)
+        desc["last_index_error"] = getattr(app.state, "index_error", None)
+        return desc
 
     @app.get("/api/functions")
     def list_functions() -> list[dict]:
@@ -153,9 +187,10 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
     @app.post("/api/admin/index")
     def do_index(req: IndexRequest) -> dict:
-        report = pipeline.index([req.path])
+        report = pipeline.index([req.path], recreate=req.recreate)
         return {"documents": report.documents, "chunks": report.chunks,
-                "sources": report.sources}
+                "sources": report.sources, "store": pipeline.config.vectorstore,
+                "recreate": req.recreate}
 
     # ── 会话 ────────────────────────────────────────────────────────────
     @app.post("/api/chat")

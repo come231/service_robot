@@ -22,6 +22,7 @@ class PipelineConfig:
     splitter: str = "fixed_size"
     embedder: str = "hash"
     retriever: str = "hybrid"
+    vectorstore: str = "qdrant"
     reranker: str = "identity"
     llm: str = "template"
     memory: str = "inproc"
@@ -39,6 +40,7 @@ class RagPipeline:
                  client=None, connector_kwargs: dict | None = None,
                  splitter_kwargs: dict | None = None,
                  embedder_kwargs: dict | None = None,
+                 store=None, store_kwargs: dict | None = None,
                  retriever_kwargs: dict | None = None,
                  reranker_kwargs: dict | None = None,
                  llm_kwargs: dict | None = None,
@@ -50,6 +52,7 @@ class RagPipeline:
         self.connector_kwargs = connector_kwargs or {}
         self.splitter_kwargs = splitter_kwargs or {}
         self.embedder_kwargs = embedder_kwargs or {}
+        self.store_kwargs = dict(store_kwargs or {})
         self.retriever_kwargs = retriever_kwargs or {}
         self.reranker_kwargs = reranker_kwargs or {}
         self.llm_kwargs = llm_kwargs or {}
@@ -58,18 +61,53 @@ class RagPipeline:
 
         self.splitter = registry.create("splitter", config.splitter, **self.splitter_kwargs)
         self.embedder = registry.create("embedder", config.embedder, **self.embedder_kwargs)
-        rk = dict(self.retriever_kwargs)
+
+        # 集合名 = 配置里的前缀 + 命名空间（供应商-模型-维度）。
+        # 换向量模型 → 换集合：绝不复用另一种维度的旧向量（见 config.collection_namespace）
+        prefix = str(self.store_kwargs.get("collection") or "kb")
         if self.namespace:
-            # 换向量模型 → 换集合：绝不复用另一种维度的旧向量（见 config.collection_namespace）
-            rk.setdefault("namespace", self.namespace)
+            self.store_kwargs["collection"] = f"{prefix}__{self.namespace}"
+
+        if store is None:
+            sk = dict(self.store_kwargs)
+            # 现成 client 只对「接受 client 的向量库实现」有意义（Qdrant）。
+            # 把它硬塞给 Milvus 会得到 `QdrantClient has no attribute has_collection`
+            # 这种离原因很远的报错。
+            if client is not None and config.vectorstore == "qdrant":
+                sk.setdefault("client", client)
+            dim = int(getattr(self.embedder, "dim", 0) or 0)
+            if dim:
+                sk.setdefault("dim", dim)
+            store = registry.create("vectorstore", config.vectorstore, **sk)
+        self.store = store
         self.retriever = registry.create("retriever", config.retriever,
-                                         client=client, embedder=self.embedder, **rk)
+                                         store=self.store, embedder=self.embedder,
+                                         **self.retriever_kwargs)
         self.reranker = registry.create("reranker", config.reranker, **self.reranker_kwargs)
         self.llm = registry.create("llm", config.llm, **self.llm_kwargs)
         self.memory = registry.create("memory", config.memory, **self.memory_kwargs)
 
+    # ── 自描述（含存储后端）──────────────────────────────────────────────
+    def describe(self) -> dict:
+        return {
+            "embedder": self.config.embedder,
+            "retriever": self.config.retriever,
+            "vectorstore": self.config.vectorstore,
+            "llm": self.config.llm,
+            "memory": self.config.memory,
+            "store": self.store.describe() if hasattr(self.store, "describe") else {},
+        }
+
     # ── 索引 ────────────────────────────────────────────────────────────
-    def index(self, paths: list[str] | None = None) -> IndexReport:
+    def index(self, paths: list[str] | None = None, *, recreate: bool = False) -> IndexReport:
+        """重建索引。
+
+        `recreate=True` 会先删掉集合再写：分块数变少时若不删，旧点会留在库里成为
+        「幽灵文档」（检索得到、原文已不在），这类错不报错只答错。
+        """
+        if recreate and hasattr(self.store, "drop"):
+            self.store.drop()
+
         ck = dict(self.connector_kwargs)
         if paths:
             ck["path"] = paths[0] if len(paths) == 1 else ck.get("path", ".")

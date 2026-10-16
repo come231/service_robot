@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# 模型接入配置（OpenAI 兼容协议）—— 换厂商只改这个文件 + 填一个 key
+# 模型与向量库接入配置（OpenAI 兼容协议 + 向量库）
 #
 #   · 任何提供 OpenAI 兼容接口的厂商都能接：DeepSeek / 通义千问 / 智谱 / Kimi /
 #     OpenAI / OpenRouter / 硅基流动 / 火山方舟 / Ollama / LM Studio / vLLM …
@@ -7,6 +7,7 @@
 #     （例如 DeepSeek 只提供对话，不提供 embedding；本地 Ollama 两者都有）。
 #   · key 不写在这里。这里只写「去哪个环境变量取 key」，真 key 放 backend/.env：
 #         DEEPSEEK_API_KEY=sk-xxxx        （.env 已被 .gitignore 排除）
+#   · 向量库（Milvus / Qdrant / 内存）在文件末尾的 [vectorstore] 段，同一套优先级。
 #   · 命令行：
 #         python -m cs_framework.config show                查看当前生效（key 打码）
 #         python -m cs_framework.config providers           列出所有预设
@@ -131,3 +132,17 @@ api_key_env = "CS_MODEL_CUSTOM_API_KEY"
 llm_model = ""
 embed_model = ""
 note = "直接填 base_url 与模型名；也可以用环境变量临时覆盖"
+
+# ── 向量库 ───────────────────────────────────────────────────────────────────
+# 数据存在哪里是「有后果」的决定，所以默认连不上就**启动失败**并说明怎么修，
+# 而不是悄悄换成进程内内存库（那会让人以为数据进了 Milvus）。
+# 临时演示想让它降级：on_unreachable = "memory"（会在日志与 /api/config 里写明不持久）。
+[vectorstore]
+kind = "milvus"                    # milvus | qdrant | memory
+collection = "kb"                  # 集合名前缀；实际集合名 = 前缀__<供应商-模型-维度>
+milvus_uri = "http://127.0.0.1:19530"
+milvus_token = ""
+qdrant_url = ""                    # 留空 = 进程内内存；填 http://127.0.0.1:6333 走服务端
+qdrant_path = ""                   # 也可以落到本地目录
+timeout_s = 10
+on_unreachable = "fail"            # fail | memory

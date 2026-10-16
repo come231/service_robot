@@ -203,9 +203,109 @@ class ProviderSettings:
 
 
 @dataclass(frozen=True)
+class VectorStoreSettings:
+    """向量库配置（Milvus / Qdrant / 内存）。与模型供应商同一份文件、同一套优先级。
+
+    为什么它也要「就绪判定」：向量库与模型不同 —— 它不是可以随便换掉的可选项，
+    数据存在哪里是**有后果**的。所以默认 `on_unreachable = "fail"`：
+    配了 Milvus 却连不上时直接启动失败并说明怎么修，而不是悄悄换成内存库让人以为数据进了 Milvus。
+    """
+
+    kind: str = "qdrant"
+    collection: str = "kb"
+    milvus_uri: str = "http://127.0.0.1:19530"
+    milvus_token: str = ""
+    qdrant_url: str = ""
+    qdrant_path: str = ""
+    timeout_s: float = 10.0
+    on_unreachable: str = "fail"          # fail | memory
+    problems: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems
+
+    @property
+    def endpoint(self) -> str:
+        if self.kind == "milvus":
+            return self.milvus_uri
+        if self.kind == "qdrant" and self.qdrant_url:
+            return self.qdrant_url
+        return ""
+
+    def masked(self) -> dict:
+        return {
+            "kind": self.kind,
+            "collection": self.collection,
+            "endpoint": self.endpoint or "（进程内）",
+            "milvus_token": mask_secret(self.milvus_token),
+            "qdrant_path": self.qdrant_path or None,
+            "timeout_s": self.timeout_s,
+            "on_unreachable": self.on_unreachable,
+            "ready": self.ready,
+            "problems": list(self.problems),
+        }
+
+    def factory_kwargs(self, *, dim: int = 0) -> dict[str, Any]:
+        """给 vectorstore 扩展点工厂的参数。不同后端的参数名不同，按 kind 裁剪。"""
+        if self.kind == "milvus":
+            kw: dict[str, Any] = {"uri": self.milvus_uri, "token": self.milvus_token,
+                                  "timeout_s": self.timeout_s}
+        elif self.kind == "qdrant":
+            kw = {"url": self.qdrant_url, "path": self.qdrant_path}
+        else:
+            kw = {}
+        kw["collection"] = self.collection
+        if dim:
+            kw["dim"] = dim
+        return kw
+
+
+VECTORSTORE_KINDS = ("milvus", "qdrant", "memory")
+
+
+def _load_vectorstore(data: dict[str, Any], environ: Mapping[str, str],
+                      where: Path) -> VectorStoreSettings:
+    sec = dict(data.get("vectorstore") or {})
+    kind = (environ.get("CS_VECTORSTORE_KIND") or str(sec.get("kind") or "qdrant")).lower()
+    if kind not in VECTORSTORE_KINDS:
+        raise ModelConfigError(
+            f"未知的向量库后端 {kind!r}（{where} 的 [vectorstore].kind）。"
+            f"可用：{list(VECTORSTORE_KINDS)}　或设 CS_VECTORSTORE_KIND"
+        )
+    problems: list[str] = []
+    on_unreachable = (environ.get("CS_VECTORSTORE_ON_UNREACHABLE")
+                      or str(sec.get("on_unreachable") or "fail")).lower()
+    if on_unreachable not in ("fail", "memory"):
+        problems.append(f"on_unreachable 只能是 fail 或 memory，收到 {on_unreachable!r}")
+    milvus_uri = (environ.get("CS_VECTORSTORE_MILVUS_URI")
+                  or str(sec.get("milvus_uri") or "")).rstrip("/")
+    if kind == "milvus" and not milvus_uri.startswith("http"):
+        problems.append(f"Milvus 的 uri 不合法：{milvus_uri!r}"
+                        f"（应在 {where} 的 [vectorstore].milvus_uri 填 http://主机:19530）")
+    return VectorStoreSettings(
+        kind=kind,
+        collection=str(environ.get("CS_VECTORSTORE_COLLECTION")
+                       or sec.get("collection") or "kb"),
+        milvus_uri=milvus_uri or "http://127.0.0.1:19530",
+        milvus_token=str(environ.get("CS_VECTORSTORE_MILVUS_TOKEN")
+                         or sec.get("milvus_token") or ""),
+        qdrant_url=str(environ.get("CS_VECTORSTORE_QDRANT_URL")
+                       or sec.get("qdrant_url") or ""),
+        qdrant_path=str(environ.get("CS_VECTORSTORE_QDRANT_PATH")
+                        or sec.get("qdrant_path") or ""),
+        timeout_s=float(environ.get("CS_VECTORSTORE_TIMEOUT_S")
+                        or sec.get("timeout_s") or 10.0),
+        on_unreachable=on_unreachable,
+        problems=tuple(problems),
+    )
+
+
+@dataclass(frozen=True)
 class ModelConfig:
     llm: ProviderSettings
     embedder: ProviderSettings
+    vectorstore: VectorStoreSettings = field(default_factory=VectorStoreSettings)
     source: Path | None = None
     providers: tuple[str, ...] = ()
 
@@ -220,8 +320,10 @@ class ModelConfig:
         return [r for r in ROLES if self.by_role(r).ready]
 
     def missing(self) -> list[str]:
-        return [f"{ROLE_CN.get(r, r)}：{p}" for r in ROLES
-                for p in self.by_role(r).problems]
+        out = [f"{ROLE_CN.get(r, r)}：{p}" for r in ROLES
+               for p in self.by_role(r).problems]
+        out += [f"向量库：{p}" for p in self.vectorstore.problems]
+        return out
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -230,6 +332,7 @@ class ModelConfig:
             "missing": self.missing(),
             "providers": list(self.providers),
             "active": {r: self.by_role(r).masked() for r in ROLES},
+            "vectorstore": self.vectorstore.masked(),
         }
 
 
@@ -357,6 +460,7 @@ def load_model_config(path: Path | None = None, *,
             problems=_problems_for(role, chosen, merged, where),
         )
     return ModelConfig(llm=resolved["llm"], embedder=resolved["embedder"],
+                       vectorstore=_load_vectorstore(data, environ, where),
                        source=where, providers=tuple(sorted(providers)))
 
 
@@ -411,9 +515,14 @@ def set_active(role: str, provider: str, path: Path | None = None) -> Path:
 
 # ── 命名空间：换向量模型时别把两种维度的向量混进同一个集合 ────────────────────
 def collection_namespace(settings: ProviderSettings) -> str:
-    """由「供应商 + 模型 + 维度」推导集合前缀，保证换模型后不会污染旧向量。"""
-    raw = f"{settings.provider}-{settings.model}-{settings.dim or 'auto'}"
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:60]
+    """由「供应商 + 模型 + 维度」推导集合前缀，保证换模型后不会污染旧向量。
+
+    ⚠ 只用 `[A-Za-z0-9_]`：**Milvus 的集合名不接受连字符**（只允许数字、字母、下划线），
+    而 Qdrant 接受。这里按最严的那个来，免得「Qdrant 上跑得好好的名字换了 Milvus 就报错」
+    —— 这个坑是接真 Milvus 时实测撞出来的（`kb__qwen-text-embedding-v4-1024` 被拒）。
+    """
+    raw = f"{settings.provider}_{settings.model}_{settings.dim or 'auto'}"
+    return re.sub(r"[^A-Za-z0-9_]+", "_", raw).strip("_")[:60]
 
 
 # ── 本地服务可达性 ──────────────────────────────────────────────────────────

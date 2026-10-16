@@ -17,6 +17,8 @@ dependencies = [
     # 火山方舟/Ollama/LM Studio/vLLM…）共用它，换厂商只改 config/models.toml。
     # 精确锁版本，与 langchain-core 同样的理由：协议客户端换了，行为可能悄悄变。
     "openai==3.31.0",
+    # 向量库客户端（Milvus）。只用服务器模式（Docker 里那台），不装 milvus-lite。
+    "pymilvus==3.0.2",
 ]
 
 [tool.pytest.ini_options]

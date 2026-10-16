@@ -26,12 +26,17 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
 
 @pytest.fixture
 def app_with_kb(tmp_path):
-    return build_app(kb_path=str(FIXTURE), checkpointer_kind="memory")
+    # 单元测试要两件「不去碰外部世界」的保证：
+    #   vectorstore_kind="qdrant" → 用注入的内存 client，不连 Docker；
+    #   force_placeholders=True   → 不读真 key、不真调模型（否则跑测试会真花钱、还依赖网络）
+    return build_app(kb_path=str(FIXTURE), checkpointer_kind="memory",
+                     vectorstore_kind="qdrant", force_placeholders=True)
 
 
 @pytest.fixture
 def app_empty_kb(tmp_path):
-    return build_app(kb_path=str(tmp_path / "does-not-exist"), checkpointer_kind="memory")
+    return build_app(kb_path=str(tmp_path / "does-not-exist"), checkpointer_kind="memory",
+                     vectorstore_kind="qdrant", force_placeholders=True)
 
 
 def test_health_reports_extension_counts(app_with_kb):
@@ -55,15 +60,31 @@ def test_health_reports_extension_counts(app_with_kb):
 
 
 def test_config_endpoint_is_honest_about_placeholders(app_with_kb):
-    """/api/config 必须让人一眼看出「现在跑的是真模型还是占位」。"""
+    """/api/config 必须让人一眼看出「现在跑的是真模型还是占位 / 数据进了哪个库」。"""
     with TestClient(app_with_kb) as c:
         cfg = c.get("/api/config").json()
         assert cfg["pipeline"]["llm"] in {"template", "echo", "openai"}
+        assert cfg["pipeline"]["vectorstore"] == "qdrant"
+        assert cfg["store"]["kind"] == "qdrant"
         active = cfg["active"]
         assert active and active["active"]["llm"]["provider"]
-        assert "sk-" not in json.dumps(active, ensure_ascii=False)
+        assert active["vectorstore"]["kind"] == "milvus", "配置里写的是 Milvus，应如实转述"
         assert cfg["warnings"], "没配 key 时必须给出告警，不能静默"
         assert any(".env" in w for w in cfg["warnings"]), cfg["warnings"]
+
+
+def test_config_endpoint_masks_secrets(app_with_kb):
+    """打码必须是**遮蔽**而不是「换个前缀」：真 key 的完整值绝不能出现在响应里。"""
+    from cs_framework.errors import mask_secret
+
+    with TestClient(app_with_kb) as c:
+        blob = json.dumps(c.get("/api/config").json(), ensure_ascii=False)
+    cfg = app_with_kb.state.model_config
+    real_keys = [cfg.by_role(role).api_key for role in ("llm", "embedder")
+                 if cfg.by_role(role).api_key]
+    for key in real_keys:
+        assert key not in blob, "完整 key 不得出现在 /api/config"
+        assert mask_secret(key) in blob or "…" in blob, "应显示打码形态"
 
 
 def test_real_model_stack_serves_a_streamed_answer(tmp_path):

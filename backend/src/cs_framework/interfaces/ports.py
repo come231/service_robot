@@ -36,6 +36,51 @@ class MemoryStore(Protocol):
     def history(self, thread_id: str, limit: int = 20) -> list[tuple[str, str]]: ...
 
 
+@runtime_checkable
+class VectorStore(Protocol):
+    """向量库（检索层的存储侧）。
+
+    为什么用本框架自己的 Protocol，而不是 LangChain 的 `VectorStore`：
+
+      * 我们要的两个动作 LangChain 的抽象里没有合适位置 ——
+        「集合维度与当前向量模型是否一致」的硬校验、以及「自报家门」
+        （`describe()` 给 /api/config 用，得说清现在是 Milvus 还是进程内内存）；
+      * LangChain 的 `VectorStore` 以 `add_texts/similarity_search` 为中心，
+        会把「谁来算向量」和「谁来存向量」重新糅在一起 —— 而本框架里这两件事
+        是分开的扩展点（embedder / vectorstore），混起来就换不动了。
+
+    分数约定：`query()` 返回的 score **越大越相关**（Qdrant/Milvus 的 COSINE 都是相似度，
+    内存实现同样按余弦相似度给出）。跨库比较绝对值仍然没有意义（见 pipeline.judge 的注释）。
+    """
+
+    collection: str
+    dim: int
+
+    def ensure(self) -> None:
+        """幂等建集合；**维度与已有集合不一致时必须报错**，不得静默复用。"""
+        ...
+
+    def upsert(self, ids: list[int], vectors: list[list[float]],
+               payloads: list[dict]) -> int:
+        """写入/覆盖。返回实际写入条数。"""
+        ...
+
+    def query(self, vector: list[float], limit: int) -> list[tuple[str, float, dict]]:
+        """按向量检索，返回 [(id, score, payload)]，score 越大越相关。"""
+        ...
+
+    def count(self) -> int:
+        ...
+
+    def drop(self) -> None:
+        """删集合（重建索引/换模型时用）。"""
+        ...
+
+    def describe(self) -> dict:
+        """自报家门：后端种类、地址、集合名、维度。供 /api/config 如实展示。"""
+        ...
+
+
 @dataclass(frozen=True)
 class ExtensionPoint:
     key: str                    # 注册表里的名字，也是配置里选择实现的键
@@ -57,6 +102,10 @@ EXTENSION_POINTS: tuple[ExtensionPoint, ...] = (
                    ("compress_documents",), "重排器"),
     ExtensionPoint("retriever", "3 检索", BaseRetriever, True,
                    ("_get_relevant_documents",), "召回器"),
+    # LangChain 的 VectorStore 抽象不覆盖「维度守卫 / 自报家门」，故用本框架 Protocol
+    ExtensionPoint("vectorstore", "3 检索", VectorStore, False,
+                   ("ensure", "upsert", "query", "count", "describe"),
+                   "向量库：进程内内存 / Qdrant / Milvus"),
     ExtensionPoint("llm", "4 生成", BaseChatModel, True,
                    ("_generate", "_llm_type"), "LLM"),
     ExtensionPoint("tool", "6 能力", BaseTool, True,
