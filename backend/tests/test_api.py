@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -153,6 +154,51 @@ def test_empty_knowledge_base_yields_refusal(app_empty_kb):
         payload = next(d for e, d in frames if e == "refusal")
         assert payload["reason"] == "no_hit"
         assert payload["detail"]
+
+
+class _FailingStreamLLM:
+    """流式生成段抛错的 LLM 桩：先吐 `after` 个 token，再抛指定异常。"""
+
+    def __init__(self, exc: BaseException, *, after: int = 0):
+        self.exc = exc
+        self.after = after
+
+    def stream(self, messages):
+        for _ in range(self.after):
+            yield SimpleNamespace(content="半句")
+        raise self.exc
+
+
+def test_stream_timeout_degrades_to_refusal(app_with_kb):
+    """H6：模型超时且尚未吐字 → 受控拒答，HTTP 200，不返回 500/断流。"""
+    app_with_kb.state.pipeline.llm = _FailingStreamLLM(TimeoutError("模拟上游超时"))
+    with TestClient(app_with_kb) as c:
+        r = c.post("/api/chat", json={"message": "营业时间是几点", "thread_id": "T-timeout"})
+        assert r.status_code == 200
+        frames = parse_sse(r.text)
+
+    names = [e for e, _ in frames]
+    assert names[-1] == "done" and "error" not in names, names
+    refusal = next(d for e, d in frames if e == "refusal")
+    assert refusal["reason"] == "model_unavailable"
+    assert "TimeoutError" in refusal["detail"]
+    done = next(d for e, d in frames if e == "done")
+    assert done["stage"] == "refused"
+
+
+def test_stream_failure_after_tokens_is_controlled_error(app_with_kb):
+    """已经吐字后再失败，不能事后伪装成拒答；发受控 error 帧并正常收尾。"""
+    app_with_kb.state.pipeline.llm = _FailingStreamLLM(
+        RuntimeError("429 Too Many Requests"), after=1)
+    with TestClient(app_with_kb) as c:
+        r = c.post("/api/chat", json={"message": "营业时间是几点", "thread_id": "T-mid"})
+        assert r.status_code == 200
+        frames = parse_sse(r.text)
+
+    names = [e for e, _ in frames]
+    assert "token" in names and "error" in names and names[-1] == "done", names
+    done = next(d for e, d in frames if e == "done")
+    assert done["stage"] == "error"
 
 
 def test_answered_flow_streams_tokens_then_done(app_with_kb):

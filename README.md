@@ -32,7 +32,7 @@ cd frontend
 
 ```bash
 # 测试
-cd backend && ../.venv/Scripts/python.exe -m pytest -q      # 140 项（Milvus 未运行时 136 通过 + 4 跳过）
+cd backend && ../.venv/Scripts/python.exe -m pytest -q      # 142 项（Milvus 未运行时 138 通过 + 4 跳过）
 ```
 
 ## 评测（最小黄金集）
@@ -76,8 +76,9 @@ on_unreachable = "fail"            # fail（默认）| memory
 
 | 项 | 状态 |
 |---|---|
-| 后端测试 | **136 通过 / 4 跳过 / 0 失败**（实测；Milvus 容器 `milvus-standalone` 未运行，4 项集成用例跳过，启动后共 140 项） |
+| 后端测试 | **138 通过 / 4 跳过 / 0 失败**（实测；Milvus 容器 `milvus-standalone` 未运行，4 项集成用例跳过，启动后共 142 项） |
 | 黄金评测集 | **11 条：离线 11/11，实时 11/11**（2026-10-19 实测，`evals/run.py`） |
+| 模型超时/限流降级 | 未吐字 → 受控拒答；吐字后失败 → 受控 `error` 帧。两种都保持 HTTP 200、SSE 正常收尾（`tests/test_api.py`） |
 | SSE 解析器回归 | **7 通过 / 0 失败**（真实浏览器内执行） |
 | 3D 状态机与降级回归 | **12 通过 / 0 失败**（真实浏览器内执行，`demo/test-robot.html`） |
 | 启动器开合回归 | **15 通过 / 0 失败**（真实浏览器内执行，`demo/test-launcher.html`） |

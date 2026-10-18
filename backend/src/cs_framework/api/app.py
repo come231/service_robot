@@ -240,12 +240,30 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
             if phase == "generate":
                 from ..compat.lc import HumanMessage
 
-                full = []
-                for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
-                    piece = chunk.content if isinstance(chunk.content, str) else ""
-                    if piece:
-                        full.append(piece)
-                        yield emit(events.TOKEN, text=piece)
+                full: list[str] = []
+                try:
+                    for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
+                        piece = chunk.content if isinstance(chunk.content, str) else ""
+                        if piece:
+                            full.append(piece)
+                            yield emit(events.TOKEN, text=piece)
+                except Exception as e:  # noqa: BLE001
+                    # 生成层超时/限流/上游 5xx 不得变成断流或 500（一期验收物 5）。
+                    logger.exception("生成层失败 thread_id=%s", thread_id)
+                    detail = events.safe_error(e)
+                    if full:
+                        # 已经吐过字，不能事后伪装成「拒答」；发受控 error 帧并正常收尾。
+                        pipeline.memory.append(thread_id, "assistant", "[生成中断]")
+                        yield emit(events.ERROR, message=detail)
+                        yield emit(events.DONE, stage="error")
+                    else:
+                        # 一个 token 都没出：按 H6 降级为拒答，客户端仍收到完整 SSE。
+                        pipeline.memory.append(thread_id, "assistant", "[拒答]")
+                        yield emit(events.REFUSAL, reason="model_unavailable",
+                                   detail=detail, top_score=None)
+                        yield emit(events.DONE, stage="refused")
+                    return
+
                 text = "".join(full)
                 pipeline.memory.append(thread_id, "assistant", text)
                 yield emit(events.DONE, stage="answered",
