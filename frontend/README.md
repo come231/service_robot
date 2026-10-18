@@ -32,7 +32,40 @@
 | `load-timeout` | ✕ | 判定「加载没有任何进展」的毫秒数，默认 30000。**只在完全没进展时才降级**，不会把「还在下」误判成「坏了」 |
 | `talk-hold-ms` | ✕ | 「说话」状态至少停留多久（默认 700）。见下文「为什么要留尾」 |
 | `model-viewer-url` | ✕ | 覆盖 model-viewer 的 CDN 地址（**内网/离线环境必须用它指向本地副本**） |
+| `launcher` | ✕ | **启动器模式**：进入页面只显示 3D 形象，点击形象才展开对话。不设则保持旧版「左形象右对话」卡片 |
+| `open` | ✕ | 对话是否展开（launcher 模式下生效）。可由宿主设置，也由组件内部维护 |
 | `title` / `welcome` / `placeholder` / `theme` | ✕ | 外观 |
+
+## 启动器模式（`launcher`）
+
+默认形态是「左形象、右对话」的卡片。加上 `launcher` 后变成：
+
+```
+进入页面          点击 3D 形象              对话展开
+┌──────────┐      ┌──────────┐          ┌──────────┐ ┌────────────┐
+│          │      │          │          │          │ │ 智能客服 × │
+│  机器人   │  →   │  机器人   │    →     │  机器人   │ │ 对话区      │
+│          │      │          │          │          │ │ 输入框      │
+└──────────┘      └──────────┘          └──────────┘ └────────────┘
+```
+
+- **机器人可自由拖动**：按住 3D 形象在页面内移动（自动限制在视口内，不会拖丢）；
+  位移不足 5px 仍按点击处理，拖完的 400ms 内会抑制 click，避免「拖一下就弹对话」。
+- **对话卡默认关闭**，点击 3D 形象才展开；`×` 或 `Esc` 收起；形象有键盘焦点时
+  `Enter` / 空格也可开合。
+- **对话卡可单独拖动**：按住标题栏移动，用来调整它相对机器人的位置。调整后该
+  「相对偏移」会被记住 —— 再拖动机器人时，对话卡保持同样的相对位置一起走。
+- 没手动拖过对话卡时，默认放机器人右侧（底边对齐）；右侧放不下自动换左侧，
+  两侧都放不下再放下方/上方；最终都夹取在视口内。
+- launcher 模式下模型关闭了 `camera-controls`，且 3D 画布不接收指针事件，
+  拖拽移动机器人而不是旋转模型。
+- 3D 加载失败/没有模型时，占位区域仍可点击/拖动，对话功能不受影响。
+- 不设 `launcher` 时行为与旧版完全一致，宿主可按需选择。
+
+```html
+<ai-cs-bot launcher endpoint="http://127.0.0.1:8123/api/chat"
+           model-src="../dist/robot.glb"></ai-cs-bot>
+```
 
 ## 只读接口（宿主/测试用）
 
@@ -44,6 +77,8 @@
 | `robot.animations` | 模型内可用的命名动画名 |
 | `robot.getAttribute('data-animations')` | 同上（DOM 可直接读，便于自动化断言） |
 | `robot.getAttribute('data-missing-animation')` | 最近一次因为「模型里没有该命名动画」而退回 CSS 的名字 |
+| `bot.chatOpen` | 对话是否展开（`launcher` 模式下） |
+| `bot.openChat()` / `bot.closeChat()` / `bot.toggleChat()` | 主动控制对话开合（宿主按钮、Vue 方法调用等） |
 
 > ⚠ `robot.ready` 与 `model-viewer.loaded` **不是同一时刻**：`loaded` 刚变 true 时，
 > 组件还没收掉进度层、也还没写 `data-animations`。要等「表现稳定」就等 `ready`。
@@ -115,6 +150,7 @@ cd frontend && ../.venv/Scripts/python.exe -m http.server 8124
 #   http://127.0.0.1:8124/demo/vue3/index.html   Vue 3 挂载（Vue 与 3D 都走本地 vendor）
 #   http://127.0.0.1:8124/demo/test-parser.html  SSE 解析器回归（7 项，浏览器内执行）
 #   http://127.0.0.1:8124/demo/test-robot.html   状态机与降级回归（12 项，浏览器内执行）
+#   http://127.0.0.1:8124/demo/test-launcher.html 启动器开合回归（15 项，浏览器内执行）
 ```
 
 ## 相对路径的一条硬规矩
@@ -131,6 +167,11 @@ cd frontend && ../.venv/Scripts/python.exe -m http.server 8124
 整页静默空白）。所以 vue3 页里加了一条自检：组件脚本没加载就在页面上写红字，不再装作没事。
 
 `frontend/vendor/` 里的第三方文件（model-viewer、Vue）见 `vendor/VENDOR.md`。
+
+`test-launcher.html` 的 15 项断言覆盖：初始只有形象、启动提示、3D 层加载且禁用相机控制
+与指针事件、按钮语义、点击展开、对话卡单独拖动、拖动机器人时对话卡保持相对位置跟随、
+`×` 收起、公开方法、Esc、Enter、真实 `model-viewer` 上的拖动移动、拖动后 click 抑制、
+直接 `send()` 自动展开、普通模式不受影响。
 
 `test-robot.html` 的 12 项断言覆盖：加载成功但无命名动画、四状态 CSS 反馈真的生效
 （比对 `getComputedStyle(...).animationName`，不是只看属性）、重复 `setState` 不重设动画、

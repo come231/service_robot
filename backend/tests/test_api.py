@@ -24,19 +24,36 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
     return out
 
 
+def _offline_model_config():
+    """按「没配 key」解析项目配置，不受开发机 .env / 进程环境影响。
+
+    回归：本机一旦填了真 key，`ready` 变成 True，下面两个「如实报告未就绪」的
+    用例就会红 —— 测试结果不该取决于跑测试的人有没有买 key。
+    """
+    from cs_framework.config import load_model_config
+
+    base = load_model_config(read_env_files=False)
+    blank = {name: "" for name in (base.llm.api_key_env, base.embedder.api_key_env,
+                                   "CS_MODEL_LLM_API_KEY", "CS_MODEL_EMBEDDER_API_KEY")
+             if name}
+    return load_model_config(env=blank, read_env_files=False)
+
+
 @pytest.fixture
 def app_with_kb(tmp_path):
     # 单元测试要两件「不去碰外部世界」的保证：
     #   vectorstore_kind="qdrant" → 用注入的内存 client，不连 Docker；
     #   force_placeholders=True   → 不读真 key、不真调模型（否则跑测试会真花钱、还依赖网络）
     return build_app(kb_path=str(FIXTURE), checkpointer_kind="memory",
-                     vectorstore_kind="qdrant", force_placeholders=True)
+                     vectorstore_kind="qdrant", force_placeholders=True,
+                     model_config=_offline_model_config())
 
 
 @pytest.fixture
 def app_empty_kb(tmp_path):
     return build_app(kb_path=str(tmp_path / "does-not-exist"), checkpointer_kind="memory",
-                     vectorstore_kind="qdrant", force_placeholders=True)
+                     vectorstore_kind="qdrant", force_placeholders=True,
+                     model_config=_offline_model_config())
 
 
 def test_health_reports_extension_counts(app_with_kb):

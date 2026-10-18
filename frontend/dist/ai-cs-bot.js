@@ -100,6 +100,9 @@ const ROBOT_STYLE = `
            display: flex; align-items: center; justify-content: center; }
   model-viewer { width: 100%; height: 100%; background: transparent; --poster-color: transparent;
                  transform-origin: 50% 88%; }
+  /* launcher 模式下拖拽归组件：让 3D 画布不接收指针事件，避免不同版本
+     model-viewer 内部拦截 pointerdown，导致「拖不动」或「只能转模型」。 */
+  :host([no-controls]) model-viewer { pointer-events: none; }
   .placeholder { font: 13px/1.6 system-ui, sans-serif; color: #98a2b3; text-align: center;
                  padding: 12px; }
   .fallback { width: 72px; height: 72px; border-radius: 50%;
@@ -151,7 +154,7 @@ const ROBOT_STYLE = `
 class AiCsRobot extends HTMLElement {
   static get observedAttributes() {
     return ['src', 'idle', 'talk', 'think', 'sorry', 'state', 'model-viewer-url',
-            'load-timeout'];
+            'load-timeout', 'no-controls'];
   }
 
   constructor() {
@@ -276,6 +279,7 @@ class AiCsRobot extends HTMLElement {
 
   async _render() {
     const src = this.getAttribute('src');
+    const noControls = this.hasAttribute('no-controls');
 
     if (!src) {
       // 没给模型：画一个占位，不影响任何东西
@@ -313,7 +317,8 @@ class AiCsRobot extends HTMLElement {
 
       const mv = document.createElement('model-viewer');
       mv.setAttribute('src', src);
-      mv.setAttribute('camera-controls', '');
+      // 启动器模式下拖拽要移动整个机器人，不能让 model-viewer 把拖拽吃掉去转模型
+      if (!noControls) mv.setAttribute('camera-controls', '');
       mv.setAttribute('interaction-prompt', 'none');
       mv.setAttribute('exposure', '1');
       mv.setAttribute('disable-zoom', '');
@@ -376,6 +381,12 @@ class AiCsRobot extends HTMLElement {
       this._stage.appendChild(mv);
       this._stage.appendChild(loading);
     }
+    // 属性可能在 model-viewer 建好之后才变（例如宿主切换 launcher）
+    const existing = this.shadowRoot.querySelector('model-viewer');
+    if (existing) {
+      if (noControls) existing.removeAttribute('camera-controls');
+      else existing.setAttribute('camera-controls', '');
+    }
     this._applyState();
   }
 }
@@ -384,13 +395,20 @@ const BOT_STYLE = `
   :host { display: block; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
           --accent: #2b6fd6; --bg: #ffffff; --fg: #1f2937; --muted: #6b7280; --line: #e5e7eb; }
   :host([theme="dark"]) { --bg: #14161a; --fg: #e8eaed; --muted: #9aa4b2; --line: #2a2f36; }
-  .panel { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
-           border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
-           height: 560px; max-height: 80vh; box-shadow: 0 10px 30px rgba(0,0,0,.12); }
+  .panel { position: relative; background: var(--bg); color: var(--fg);
+           border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+           display: flex; flex-direction: column; height: 560px; max-height: 80vh;
+           box-shadow: 0 10px 30px rgba(0,0,0,.12); }
   header { display: flex; align-items: center; gap: 10px; padding: 10px 14px;
            border-bottom: 1px solid var(--line); }
   header .title { font-weight: 600; font-size: 14px; flex: 1; }
+  header .grip { display: none; color: var(--muted); font-size: 16px; line-height: 1;
+                 letter-spacing: -3px; }
   header .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; }
+  header .close { display: none; padding: 2px 6px; border: 0; background: transparent;
+                  color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer;
+                  border-radius: 6px; }
+  header .close:hover { background: rgba(127,127,127,.14); color: var(--fg); }
   .body { flex: 1; display: flex; min-height: 0; }
   .avatar { width: 38%; min-width: 130px; border-right: 1px solid var(--line);
             background: linear-gradient(180deg, rgba(43,111,214,.06), transparent); }
@@ -424,6 +442,58 @@ const BOT_STYLE = `
   button { padding: 9px 16px; border: 0; border-radius: 10px; background: var(--accent);
            color: #fff; font-size: 14px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
+
+  /* ── 启动器模式（launcher）──────────────────────────────────────────────
+     默认**只显示 3D 形象**；点击形象才展开对话。适合「页面上先站一个机器人」
+     的宿主。不加 launcher 时行为与旧版完全一致（左形象右对话的卡片）。
+     对话卡在宽屏浮在形象右侧；窄屏改为右下角浮层，避免溢出视口。 */
+  .launch-hint { display: none; }
+  :host([launcher]) .panel { position: fixed; left: 0; top: 0; z-index: 9999;
+                             width: min(560px, 92vw); height: min(680px, 78vh);
+                             min-height: 360px; background: transparent;
+                             border: 0; box-shadow: none; border-radius: 0;
+                             overflow: visible; will-change: left, top; }
+  :host([launcher]) .body { width: 100%; height: 100%; }
+  :host([launcher]) .avatar { width: 100%; min-width: 0; border: 0; border-radius: 22px;
+                              background: radial-gradient(circle at 50% 62%,
+                                          rgba(43,111,214,.14), transparent 62%);
+                              cursor: grab; outline: none;
+                              touch-action: none; user-select: none; -webkit-user-select: none; }
+  :host([launcher]) .avatar:active,
+  :host([launcher][data-dragging]) .avatar { cursor: grabbing; }
+  :host([launcher]) .avatar:focus-visible { box-shadow: 0 0 0 3px rgba(43,111,214,.45); }
+  :host([launcher]) .chat { display: none; }
+  :host([launcher]) .launch-hint { display: block; position: absolute; left: 50%; bottom: 14px;
+                                   transform: translateX(-50%); padding: 7px 14px;
+                                   border-radius: 999px; background: rgba(255,255,255,.86);
+                                   color: #475569; font-size: 13px; white-space: nowrap;
+                                   box-shadow: 0 4px 14px rgba(0,0,0,.10); pointer-events: none; }
+  :host([theme="dark"][launcher]) .launch-hint { background: rgba(30,34,40,.9); color: #cbd5e1; }
+  :host([launcher][open]) .launch-hint { display: none; }
+  /* 对话卡由 JS 定位（left/top），这样既能跟着机器人移动，也能被单独拖到别处。
+     必须用 fixed：fixed 相对视口，不受机器人面板移动影响。 */
+  :host([launcher][open]) .chat { display: flex; position: fixed; z-index: 10000;
+                                  left: 0; top: 0; width: min(360px, 92vw);
+                                  height: min(560px, 78vh); min-height: 300px;
+                                  background: var(--bg); color: var(--fg);
+                                  border: 1px solid var(--line); border-radius: 14px;
+                                  overflow: hidden; box-shadow: 0 14px 40px rgba(0,0,0,.18);
+                                  animation: chat-in .18s ease-out; }
+  /* 标题栏是对话卡的拖动把手 */
+  :host([launcher][open]) header { cursor: move; touch-action: none;
+                                   user-select: none; -webkit-user-select: none; }
+  :host([launcher][open]) header .grip { display: inline; }
+  :host([launcher][open]) header .close { display: inline-flex; align-items: center;
+                                          justify-content: center; cursor: pointer;
+                                          touch-action: auto; }
+  :host([launcher][data-chat-dragging]) header { cursor: grabbing; }
+  @keyframes chat-in {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :host([launcher][open]) .chat { animation: none; }
+  }
 `;
 
 /**
@@ -435,7 +505,7 @@ class AiCsBot extends HTMLElement {
   static get observedAttributes() {
     return ['endpoint', 'model-src', 'idle-animation', 'talk-animation',
             'think-animation', 'sorry-animation', 'title', 'theme',
-            'placeholder', 'welcome', 'talk-hold-ms'];
+            'placeholder', 'welcome', 'talk-hold-ms', 'launcher', 'open'];
   }
 
   constructor() {
@@ -445,37 +515,284 @@ class AiCsBot extends HTMLElement {
     this._busy = false;
     this.shadowRoot.innerHTML = `<style>${BOT_STYLE}</style>
       <div class="panel">
-        <header><span class="dot"></span><span class="title"></span></header>
         <div class="body">
           <div class="avatar"><ai-cs-robot></ai-cs-robot></div>
           <div class="chat">
+            <header>
+              <span class="grip" aria-hidden="true">⠿</span>
+              <span class="dot"></span><span class="title"></span>
+              <button class="close" type="button" aria-label="收起对话" title="收起对话">×</button>
+            </header>
             <div class="msgs" role="log" aria-live="polite"></div>
             <form><input type="text" autocomplete="off"><button type="submit">发送</button></form>
           </div>
         </div>
+        <div class="launch-hint" aria-hidden="true">点击机器人对话 · 拖动可移动</div>
       </div>`;
     this._msgs = this.shadowRoot.querySelector('.msgs');
     this._input = this.shadowRoot.querySelector('input');
     this._form = this.shadowRoot.querySelector('form');
     this._title = this.shadowRoot.querySelector('.title');
     this._robot = this.shadowRoot.querySelector('ai-cs-robot');
+    this._panel = this.shadowRoot.querySelector('.panel');
+    this._chat = this.shadowRoot.querySelector('.chat');
+    this._header = this.shadowRoot.querySelector('.chat header');
+    this._wired = false;
+    this._dx = 0;                 // 启动器相对「视口居中」的位移
+    this._dy = 0;
+    this._drag = null;
+    this._chatDrag = null;
+    this._chatRel = null;         // 对话卡相对机器人面板左上角的偏移；null = 默认放侧边
+    this._suppressClickUntil = 0; // 拖动结束后短暂抑制 click，避免「拖一下就弹对话」
+    this._onResize = () => { if (this.hasAttribute('launcher')) this._applyOffset(this._dx, this._dy); };
   }
 
   connectedCallback() {
     this._sync();
+    if (this._wired) return;
+    this._wired = true;
+
     this._form.addEventListener('submit', (e) => {
       e.preventDefault();
       this.send(this._input.value);
     });
+
+    // 启动器模式：点 3D 形象开合对话。正常模式（launcher 未设）下点击无副作用。
+    this._robot.addEventListener('click', () => {
+      if (!this.hasAttribute('launcher')) return;
+      // 刚拖动过：这一次 click 是拖拽的尾巴，不能当成「要打开对话」
+      if (performance.now() < this._suppressClickUntil) return;
+      this.toggleChat();
+    });
+    this._robot.addEventListener('keydown', (e) => {
+      if (!this.hasAttribute('launcher')) return;
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        this.toggleChat();
+      }
+    });
+    this.shadowRoot.querySelector('.close').addEventListener('click', () => this.closeChat());
+    this.shadowRoot.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.chatOpen) this.closeChat();
+    });
+
+    this._wireDrag();
+    this._wireChatDrag();
+    window.addEventListener('resize', this._onResize);
+
     const w = this.getAttribute('welcome');
     if (w) this._bubble('bot', w);
   }
 
+  disconnectedCallback() {
+    window.removeEventListener('resize', this._onResize);
+  }
+
+  /**
+   * 启动器拖拽：按住机器人拖动可改变位置；位移不足 5px 仍算点击。
+   * 没有 camera-controls 时，model-viewer 不会抢走拖拽手势。
+   */
+  _wireDrag() {
+    const el = this._robot;
+    el.addEventListener('pointerdown', (e) => {
+      if (!this.hasAttribute('launcher') || e.button !== 0) return;
+      this._drag = { id: e.pointerId, x: e.clientX, y: e.clientY,
+                     dx: this._dx, dy: this._dy, moved: false };
+      try { el.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件没有活动指针 */ }
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      const d = this._drag;
+      if (!d || e.pointerId !== d.id) return;
+      const mx = e.clientX - d.x;
+      const my = e.clientY - d.y;
+      if (!d.moved && Math.hypot(mx, my) < 5) return;   // 手指/鼠标抖动不算拖动
+      d.moved = true;
+      this.setAttribute('data-dragging', '');
+      this._applyOffset(d.dx + mx, d.dy + my);
+      e.preventDefault();
+    });
+
+    const end = (e) => {
+      const d = this._drag;
+      if (!d || e.pointerId !== d.id) return;
+      this._drag = null;
+      this.removeAttribute('data-dragging');
+      if (d.moved) this._suppressClickUntil = performance.now() + 400;
+      try { el.releasePointerCapture(e.pointerId); } catch (_) { /* 同上 */ }
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  }
+
+  /**
+   * 对话卡拖拽：按住标题栏移动。位置以「相对机器人面板的偏移」记住，
+   * 所以之后机器人在页面上怎么拖，对话卡都会保持这个相对位置一起走。
+   */
+  _wireChatDrag() {
+    const h = this._header;
+    h.addEventListener('pointerdown', (e) => {
+      if (!this.hasAttribute('launcher') || !this.chatOpen || e.button !== 0) return;
+      if (e.target.closest && e.target.closest('.close')) return;   // 点 × 不触发拖动
+      const c = this._chat.getBoundingClientRect();
+      const p = this._panel.getBoundingClientRect();
+      this._chatDrag = { id: e.pointerId, x: e.clientX, y: e.clientY,
+                         left: c.left, top: c.top,
+                         panelLeft: p.left, panelTop: p.top, moved: false };
+      try { h.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件没有活动指针 */ }
+    });
+
+    h.addEventListener('pointermove', (e) => {
+      const d = this._chatDrag;
+      if (!d || e.pointerId !== d.id) return;
+      const mx = e.clientX - d.x;
+      const my = e.clientY - d.y;
+      if (!d.moved && Math.hypot(mx, my) < 4) return;
+      d.moved = true;
+      this.setAttribute('data-chat-dragging', '');
+      const margin = 8;
+      const cw = this._chat.offsetWidth;
+      const chh = this._chat.offsetHeight;
+      const left = Math.min(Math.max(d.left + mx, margin),
+                            Math.max(margin, window.innerWidth - margin - cw));
+      const top = Math.min(Math.max(d.top + my, margin),
+                           Math.max(margin, window.innerHeight - margin - chh));
+      this._chatRel = { x: left - d.panelLeft, y: top - d.panelTop };
+      this._chat.style.left = `${Math.round(left)}px`;
+      this._chat.style.top = `${Math.round(top)}px`;
+      e.preventDefault();
+    });
+
+    const end = (e) => {
+      const d = this._chatDrag;
+      if (!d || e.pointerId !== d.id) return;
+      this._chatDrag = null;
+      this.removeAttribute('data-chat-dragging');
+      try { h.releasePointerCapture(e.pointerId); } catch (_) { /* 同上 */ }
+    };
+    h.addEventListener('pointerup', end);
+    h.addEventListener('pointercancel', end);
+  }
+
+  /**
+   * 机器人定位：相对视口居中 + 拖拽位移，只按自身尺寸夹取（不再给对话卡留位置，
+   * 否则机器人永远拖不到右侧）。落位后同步对话卡。
+   *
+   * 用 left/top 而不是 transform：`.chat` 是 position:fixed，
+   * 祖先一旦有 transform，fixed 会退化成相对祖先定位，浮层就跑偏了。
+   */
+  _applyOffset(dx, dy) {
+    this._dx = dx;
+    this._dy = dy;
+    if (!this.hasAttribute('launcher')) return;
+    const p = this._panel;
+    const pw = p.offsetWidth;
+    const ph = p.offsetHeight;
+    if (!pw || !ph) return;               // 还未完成布局
+    const margin = 8;
+    const centerLeft = (window.innerWidth - pw) / 2;
+    const centerTop = (window.innerHeight - ph) / 2;
+    let left = centerLeft + dx;
+    let top = centerTop + dy;
+    left = Math.min(left, window.innerWidth - margin - pw);
+    left = Math.max(margin, left);
+    top = Math.min(top, window.innerHeight - margin - ph);
+    top = Math.max(margin, top);
+    p.style.left = `${Math.round(left)}px`;
+    p.style.top = `${Math.round(top)}px`;
+    this._applyChatPosition();
+  }
+
+  /**
+   * 对话卡落位：
+   * - 用户拖过对话卡（`_chatRel` 有值）→ 保持相对机器人面板的偏移；
+   * - 没拖过 → 自动放机器人右侧（底部对齐）；右侧放不下换左侧；
+   *   两侧都放不下就放到下方，下方也不够再放上方。
+   * 最后统一夹取在视口内。
+   */
+  _applyChatPosition() {
+    if (!this.hasAttribute('launcher') || !this.chatOpen) return;
+    const chat = this._chat;
+    const cw = chat.offsetWidth;
+    const chh = chat.offsetHeight;
+    if (!cw || !chh) return;              // 还没展开/未完成布局
+    const p = this._panel.getBoundingClientRect();
+    const margin = 8;
+    const gap = 14;
+    let left, top;
+
+    if (this._chatRel) {
+      left = p.left + this._chatRel.x;
+      top = p.top + this._chatRel.y;
+    } else {
+      top = p.bottom - chh;               // 底边对齐机器人
+      left = p.right + gap;               // 优先右侧
+      if (left + cw > window.innerWidth - margin) {
+        const leftSide = p.left - gap - cw;
+        if (leftSide >= margin) {
+          left = leftSide;
+        } else {
+          left = p.left + (p.width - cw) / 2;
+          const below = p.bottom + gap;
+          top = (below + chh <= window.innerHeight - margin) ? below : p.top - gap - chh;
+        }
+      }
+    }
+
+    left = Math.min(Math.max(left, margin), Math.max(margin, window.innerWidth - margin - cw));
+    top = Math.min(Math.max(top, margin), Math.max(margin, window.innerHeight - margin - chh));
+    chat.style.left = `${Math.round(left)}px`;
+    chat.style.top = `${Math.round(top)}px`;
+  }
+
   attributeChangedCallback() { if (this.isConnected) this._sync(); }
+
+  // ── 启动器开合（公开方法，宿主也能主动控制）─────────────────────────
+  get chatOpen() { return this.hasAttribute('open'); }
+
+  openChat() {
+    if (!this.hasAttribute('launcher')) return;
+    this.setAttribute('open', '');
+    // 等 CSS 切换完成再聚焦，避免对 display:none 的输入框调用 focus 无效
+    clearTimeout(this._focusTimer);
+    this._focusTimer = setTimeout(() => { if (this.chatOpen) this._input.focus(); }, 60);
+  }
+
+  closeChat() {
+    clearTimeout(this._focusTimer);
+    this._chatDrag = null;
+    this.removeAttribute('data-chat-dragging');
+    this.removeAttribute('open');
+  }
+
+  toggleChat() { this.chatOpen ? this.closeChat() : this.openChat(); }
 
   _sync() {
     this._title.textContent = this.getAttribute('title') || '智能客服';
     this._input.placeholder = this.getAttribute('placeholder') || '请输入您的问题…';
+    const launcher = this.hasAttribute('launcher');
+    if (launcher) {
+      this._robot.setAttribute('role', 'button');
+      this._robot.setAttribute('tabindex', '0');
+      this._robot.setAttribute('aria-label', this.chatOpen ? '收起对话' : '打开对话');
+      this._robot.setAttribute('aria-expanded', String(this.chatOpen));
+      // 拖拽移动机器人时，不能让 model-viewer 的相机控制抢手势
+      this._robot.setAttribute('no-controls', '');
+      this._applyOffset(this._dx, this._dy);
+      this._header.title = '拖动可移动对话卡';
+    } else {
+      this._robot.removeAttribute('role');
+      this._robot.removeAttribute('tabindex');
+      this._robot.removeAttribute('aria-label');
+      this._robot.removeAttribute('aria-expanded');
+      this._robot.removeAttribute('no-controls');
+      // 普通模式的 .panel 是 relative，残留的 left/top 会把卡片顶偏
+      this._panel.style.left = '';
+      this._panel.style.top = '';
+      this._chat.style.left = '';
+      this._chat.style.top = '';
+      this._header.title = '';
+    }
     const src = this.getAttribute('model-src');
     if (src) {
       this._robot.setAttribute('src', src);
@@ -490,7 +807,8 @@ class AiCsBot extends HTMLElement {
       if (t) this._robot.setAttribute('load-timeout', t);
       this.shadowRoot.querySelector('.avatar').style.display = '';
     } else {
-      this.shadowRoot.querySelector('.avatar').style.display = 'none';
+      // 启动器模式下即使没给模型也保留可点击区域（占位文字 + 提示），否则页面是空的
+      this.shadowRoot.querySelector('.avatar').style.display = launcher ? '' : 'none';
     }
   }
 
@@ -507,6 +825,8 @@ class AiCsBot extends HTMLElement {
   async send(text) {
     text = (text || '').trim();
     if (!text || this._busy) return [];
+    // 宿主直接调 send() 时也把对话展开，否则回答会进到看不见的面板里
+    if (this.hasAttribute('launcher')) this.openChat();
     this._busy = true;
     this._form.querySelector('button').disabled = true;
     this._input.value = '';
