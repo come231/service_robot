@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 logger = logging.getLogger("cs_framework.admin")
@@ -43,7 +43,7 @@ def _get_stack(app):
 
 
 @router.get("/dashboard")
-def dashboard(request: Any) -> dict:
+def dashboard(request: Request) -> dict:
     """总览仪表盘：会话数、转人工率、拒答率、知识库状态。"""
     mem = _get_memory(request.app)
     pipeline = request.app.state.pipeline
@@ -84,7 +84,7 @@ class SessionUpdate(BaseModel):
 
 @router.get("/sessions")
 def list_sessions(
-    request: Any,
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     search: str = Query(""),
@@ -102,7 +102,7 @@ def list_sessions(
 
 
 @router.get("/sessions/{thread_id}")
-def session_detail(request: Any, thread_id: str) -> dict:
+def session_detail(request: Request, thread_id: str) -> dict:
     """单会话详情（含消息列表）。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -115,7 +115,7 @@ def session_detail(request: Any, thread_id: str) -> dict:
 
 
 @router.delete("/sessions/{thread_id}")
-def delete_session(request: Any, thread_id: str) -> dict:
+def delete_session(request: Request, thread_id: str) -> dict:
     """删除会话及其消息。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -129,7 +129,7 @@ def delete_session(request: Any, thread_id: str) -> dict:
 
 
 @router.patch("/sessions/{thread_id}")
-def update_session(request: Any, thread_id: str, body: SessionUpdate) -> dict:
+def update_session(request: Request, thread_id: str, body: SessionUpdate) -> dict:
     """更新会话标题。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -146,7 +146,7 @@ def update_session(request: Any, thread_id: str, body: SessionUpdate) -> dict:
 
 
 @router.get("/models")
-def get_models(request: Any) -> dict:
+def get_models(request: Request) -> dict:
     """当前模型与向量库配置。"""
     cfg = request.app.state.model_config
     if cfg is None:
@@ -180,7 +180,7 @@ def get_models(request: Any) -> dict:
 
 
 @router.get("/rag")
-def get_rag_config(request: Any) -> dict:
+def get_rag_config(request: Request) -> dict:
     """当前 RAG 管线配置：切分、召回、重排、拒答阈值等。"""
     pipeline = request.app.state.pipeline
     reg = request.app.state.registry
@@ -222,7 +222,7 @@ class IndexRequest(BaseModel):
 
 
 @router.post("/knowledge/index")
-def reindex(request: Any, body: IndexRequest) -> dict:
+def reindex(request: Request, body: IndexRequest) -> dict:
     """重建知识库索引。"""
     pipeline = request.app.state.pipeline
     try:
@@ -238,7 +238,7 @@ def reindex(request: Any, body: IndexRequest) -> dict:
 
 
 @router.get("/knowledge/stats")
-def knowledge_stats(request: Any) -> dict:
+def knowledge_stats(request: Request) -> dict:
     """知识库实况。"""
     pipeline = request.app.state.pipeline
     store = pipeline.store
@@ -258,7 +258,7 @@ def knowledge_stats(request: Any) -> dict:
 
 
 @router.get("/prompts")
-def get_prompts(request: Any) -> dict:
+def get_prompts(request: Request) -> dict:
     """当前提示词配置（只读）。"""
     loader = getattr(request.app.state, "prompt_loader", None)
     if loader is None:
@@ -276,7 +276,7 @@ class PromptUpdate(BaseModel):
 
 
 @router.put("/prompts")
-def update_prompt(request: Any, body: PromptUpdate) -> dict:
+def update_prompt(request: Request, body: PromptUpdate) -> dict:
     """更新提示词配置并写回 prompts.toml。"""
     loader = getattr(request.app.state, "prompt_loader", None)
     if loader is None:
@@ -295,7 +295,7 @@ def update_prompt(request: Any, body: PromptUpdate) -> dict:
 
 
 @router.post("/reload")
-def reload_config(request: Any) -> dict:
+def reload_config(request: Request) -> dict:
     """热重载 models.toml：重新解析配置并更新 app.state.model_config，
     同时重建 prompt_loader 以反映 prompts.toml 的变更。"""
     from ...config import load_model_config
@@ -326,13 +326,13 @@ def reload_config(request: Any) -> dict:
 
 
 @router.get("/functions")
-def list_functions(request: Any) -> list[dict]:
+def list_functions(request: Request) -> list[dict]:
     """已注册的 function calling 列表。"""
     return request.app.state.functions.describe()
 
 
 @router.get("/skills")
-def list_skills(request: Any) -> list[dict]:
+def list_skills(request: Request) -> list[dict]:
     """已注册的 skill 列表。"""
     return request.app.state.skills.describe()
 
@@ -343,7 +343,7 @@ def list_skills(request: Any) -> list[dict]:
 
 
 @router.get("/security-events")
-def list_security_events(request: Any) -> list[dict]:
+def list_security_events(request: Request) -> list[dict]:
     """最近的安全事件（身份伪造、非白名单调用等）。"""
     gw = request.app.state.gateway
     events_list = getattr(gw, "security_events", [])
@@ -359,7 +359,7 @@ def list_security_events(request: Any) -> list[dict]:
 
 
 @router.get("/audit/{thread_id}")
-def get_audit_trail(request: Any, thread_id: str,
+def get_audit_trail(request: Request, thread_id: str,
                     limit: int = Query(100, ge=1, le=500)) -> list[dict]:
     """查询某个会话的完整审计记录（输入、检索、决策、生成、错误）。"""
     mem = _get_memory(request.app)
