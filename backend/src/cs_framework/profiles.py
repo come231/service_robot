@@ -39,6 +39,7 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     from .impl.knowledge import LocalDirLoader, SingleFileLoader
     from .impl.llm import EchoChatModel, TemplateChatModel
     from .impl.memory import InProcMemory, NullMemory
+    from .impl.memory_sqlite import SqliteMemory
     from .impl.rerank import DedupCompressor, IdentityCompressor
     from .impl.retriever import DenseOnlyRetriever, HybridRetriever
     from .impl.splitter import FixedSizeSplitter, ParagraphSplitter
@@ -73,6 +74,7 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     r.register("llm", "echo", EchoChatModel, note="占位：原样回显，无依据")
     # 5 会话
     r.register("memory", "inproc", InProcMemory, note="⚠ 仅开发：进程内存（违反 H1）")
+    r.register("memory", "sqlite", SqliteMemory, note="SQLite：持久化会话记忆，满足 H1")
     r.register("memory", "null", NullMemory, note="不记忆")
     # 6 能力（示例，非真实业务）
     r.register("tool", "query_order_status", OrderStatusTool, note="示例：只读工具")
@@ -117,6 +119,7 @@ class Stack:
     registry: Registry
     config: PipelineConfig
     model_config: ModelConfig | None
+    prompt_loader: Any = None
     llm_kwargs: dict[str, Any] = field(default_factory=dict)
     embedder_kwargs: dict[str, Any] = field(default_factory=dict)
     store_kwargs: dict[str, Any] = field(default_factory=dict)
@@ -147,7 +150,8 @@ class Stack:
                            llm_kwargs=self.llm_kwargs,
                            embedder_kwargs=self.embedder_kwargs,
                            store_kwargs=self.store_kwargs,
-                           namespace=self.namespace or None)
+                           namespace=self.namespace or None,
+                           prompt_loader=self.prompt_loader)
 
 
 def build_stack(*, model_config: ModelConfig | None = None,
@@ -177,9 +181,23 @@ def build_stack(*, model_config: ModelConfig | None = None,
     registry = build_registry(with_tricky=with_tricky, with_models=with_models,
                               model_config=cfg)
     config = PipelineConfig()
+
+    # ── RAG 管线参数 ──────────────────────────────────────────────────
+    if cfg is not None:
+        config.min_score = cfg.rag.min_score
+
+    # ── 提示词加载器（加载失败不阻塞启动，pipeline 退回硬编码） ──────────
+    prompt_loader = None
+    try:
+        from .prompts import PromptLoader
+        prompt_loader = PromptLoader()
+        prompt_loader.load()
+    except Exception:
+        warnings.append("提示词配置加载失败，pipeline 将使用硬编码默认值")
+
     if cfg is None:
         return Stack(registry=registry, config=config, model_config=None,
-                     warnings=warnings)
+                     prompt_loader=prompt_loader, warnings=warnings)
 
     real: dict[str, bool] = {}
     for role in ("llm", "embedder"):
@@ -225,6 +243,7 @@ def build_stack(*, model_config: ModelConfig | None = None,
         registry=registry,
         config=config,
         model_config=cfg,
+        prompt_loader=prompt_loader,
         llm_kwargs=cfg.llm.factory_kwargs() if real["llm"] else {},
         embedder_kwargs=cfg.embedder.factory_kwargs() if real["embedder"] else {},
         store_kwargs=store_kwargs,

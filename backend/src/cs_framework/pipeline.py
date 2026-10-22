@@ -25,7 +25,8 @@ class PipelineConfig:
     vectorstore: str = "qdrant"
     reranker: str = "identity"
     llm: str = "template"
-    memory: str = "inproc"
+    memory: str = "sqlite"
+    min_score: float | None = None   # 拒答分数阈值，None=不做分数判定
 
 
 @dataclass
@@ -45,7 +46,8 @@ class RagPipeline:
                  reranker_kwargs: dict | None = None,
                  llm_kwargs: dict | None = None,
                  memory_kwargs: dict | None = None,
-                 namespace: str | None = None):
+                 namespace: str | None = None,
+                 prompt_loader=None):
         self.registry = registry
         self.config = config
         self.client = client
@@ -86,6 +88,8 @@ class RagPipeline:
         self.reranker = registry.create("reranker", config.reranker, **self.reranker_kwargs)
         self.llm = registry.create("llm", config.llm, **self.llm_kwargs)
         self.memory = registry.create("memory", config.memory, **self.memory_kwargs)
+        self.min_score = config.min_score
+        self._prompt_loader = prompt_loader
 
     # ── 自描述（含存储后端）──────────────────────────────────────────────
     def describe(self) -> dict:
@@ -157,14 +161,33 @@ class RagPipeline:
     # ── 组装 prompt ─────────────────────────────────────────────────────
     def build_prompt(self, query: str, hits: list[Retrieved],
                      skill: SkillSpec | None = None) -> str:
+        # 构建 context 块（loader 和硬编码 fallback 共用）
+        ctx_lines = []
+        for i, h in enumerate(hits, 1):
+            ctx_lines.append(f"[{i}] source={h.document.metadata.get('source')} "
+                           f"doc_id={h.doc_id}")
+            ctx_lines.append(h.document.page_content)
+        context = "\n".join(ctx_lines)
+
+        # 优先使用 PromptLoader（如果可用且加载成功）
+        if self._prompt_loader is not None:
+            try:
+                if skill and skill.prompt_fragment:
+                    system = self._prompt_loader.format_system_with_skill(
+                        skill_name=skill.name, skill_prompt=skill.prompt_fragment)
+                else:
+                    system = self._prompt_loader.format_system()
+                user = self._prompt_loader.format_user(context=context, question=query)
+                return system + "\n\n" + user
+            except Exception:
+                pass  # loader 失败时静默降级到硬编码
+
+        # ── 硬编码 fallback（loader 不可用或加载失败时） ──────────────────
         lines = ["你是一个客服助手。只依据 <context> 内的资料作答。"]
         if skill and skill.prompt_fragment:
             lines.append(f"[技能：{skill.name}] {skill.prompt_fragment}")
         ctx = ["<context>"]
-        for i, h in enumerate(hits, 1):
-            ctx.append(f"[{i}] source={h.document.metadata.get('source')} "
-                       f"doc_id={h.doc_id}")
-            ctx.append(h.document.page_content)
+        ctx.extend(ctx_lines)
         ctx.append("</context>")
         return "\n".join(lines) + "\n" + "\n".join(ctx) + f"\n<question>{query}</question>"
 
@@ -185,9 +208,6 @@ class RagPipeline:
                            top_score=hits[0].score)
         return None
 
-    min_score: float | None = None
-
-    # ── 作答 ────────────────────────────────────────────────────────────
     def answer(self, query: str, *, skill: SkillSpec | None = None) -> Answer | Refusal:
         hits = self.retrieve(query)
         refused = self.judge(hits)

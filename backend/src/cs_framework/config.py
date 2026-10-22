@@ -261,6 +261,33 @@ class VectorStoreSettings:
         return kw
 
 
+@dataclass(frozen=True)
+class RagSettings:
+    """RAG 管线参数（拒答阈值、召回/重排条数）。与模型/向量库供应商无关。"""
+
+    min_score: float | None = None      # None = 不做分数判定
+    top_k: int = 5
+    rerank_k: int = 3
+
+
+def _load_rag(data: dict[str, Any], environ: Mapping[str, str]) -> RagSettings:
+    """解析 [rag] 段。不存在或解析失败时返回默认值，不阻塞启动。"""
+    sec = dict(data.get("rag") or {})
+    min_score_raw = (environ.get("CS_RAG_MIN_SCORE")
+                     or str(sec.get("min_score") or "")).strip()
+    min_score: float | None = None
+    if min_score_raw:
+        try:
+            min_score = float(min_score_raw)
+        except ValueError:
+            pass  # 非法值当 None
+    return RagSettings(
+        min_score=min_score,
+        top_k=int(environ.get("CS_RAG_TOP_K") or sec.get("top_k") or 5),
+        rerank_k=int(environ.get("CS_RAG_RERANK_K") or sec.get("rerank_k") or 3),
+    )
+
+
 VECTORSTORE_KINDS = ("milvus", "qdrant", "memory")
 
 
@@ -306,6 +333,7 @@ class ModelConfig:
     llm: ProviderSettings
     embedder: ProviderSettings
     vectorstore: VectorStoreSettings = field(default_factory=VectorStoreSettings)
+    rag: RagSettings = field(default_factory=RagSettings)
     source: Path | None = None
     providers: tuple[str, ...] = ()
 
@@ -333,6 +361,9 @@ class ModelConfig:
             "providers": list(self.providers),
             "active": {r: self.by_role(r).masked() for r in ROLES},
             "vectorstore": self.vectorstore.masked(),
+            "rag": {"min_score": self.rag.min_score,
+                    "top_k": self.rag.top_k,
+                    "rerank_k": self.rag.rerank_k},
         }
 
 
@@ -461,6 +492,7 @@ def load_model_config(path: Path | None = None, *,
         )
     return ModelConfig(llm=resolved["llm"], embedder=resolved["embedder"],
                        vectorstore=_load_vectorstore(data, environ, where),
+                       rag=_load_rag(data, environ),
                        source=where, providers=tuple(sorted(providers)))
 
 
@@ -704,6 +736,53 @@ def _configure_stdio() -> None:
             pass
 
 
+def _handle_prompt(args: argparse.Namespace) -> int:
+    """提示词管理 CLI：show / set / profile。"""
+    from .prompts import PromptLoader
+
+    loader = PromptLoader()
+    try:
+        loader.load()
+    except Exception as e:
+        print(f"提示词配置加载失败：{e}", file=sys.stderr)
+        return 2
+
+    if args.prompt_cmd == "show":
+        desc = loader.describe()
+        print(f"当前 profile：{desc['profile']}")
+        print(f"\n── 系统提示词 ──\n{desc['system']}")
+        print(f"\n── 用户模板 ──\n{desc['user_template']}")
+        print(f"\n── 拒答话术 ──")
+        for reason, msg in desc.get("refusal_messages", {}).items():
+            print(f"  {reason}: {msg[:80]}{'…' if len(msg) > 80 else ''}")
+        if args.all:
+            profiles = loader.list_profiles()
+            if profiles:
+                print(f"\n可用 profile：{', '.join(profiles)}")
+                print("（切换：CS_PROMPT_PROFILE=<name> 或 `prompt profile <name>`）")
+        return 0
+
+    if args.prompt_cmd == "set":
+        if "." not in args.path:
+            print("格式：<section>.<key>，如 default.system", file=sys.stderr)
+            return 2
+        section, _, key = args.path.partition(".")
+        ok = loader.set(section, key, args.value)
+        if ok:
+            print(f"已更新 [{section}] {key} → {loader.path}")
+            return 0
+        print("写入失败", file=sys.stderr)
+        return 1
+
+    if args.prompt_cmd == "profile":
+        print(f"切换 prompt profile 到 {args.name!r}：")
+        print(f"  export CS_PROMPT_PROFILE={args.name}")
+        print(f"（重启服务后生效。或调用 POST /api/admin/reload 热切换。）")
+        return 0
+
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     ap = argparse.ArgumentParser(prog="python -m cs_framework.config",
@@ -718,6 +797,15 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--live", action="store_true")
     p_check.add_argument("--role", choices=ROLES, default=None)
     p_check.add_argument("--json", action="store_true")
+    p_prompt = sub.add_parser("prompt", help="提示词管理")
+    p_prompt_sub = p_prompt.add_subparsers(dest="prompt_cmd")
+    p_prompt_show = p_prompt_sub.add_parser("show", help="展示当前提示词")
+    p_prompt_show.add_argument("--all", action="store_true", help="列出所有 profile")
+    p_prompt_set = p_prompt_sub.add_parser("set", help="更新提示词并写回文件")
+    p_prompt_set.add_argument("path", help="<section>.<key>，如 default.system")
+    p_prompt_set.add_argument("value", help="新值")
+    p_prompt_profile = p_prompt_sub.add_parser("profile", help="切换场景")
+    p_prompt_profile.add_argument("name", help="profile 名，如 ecommerce")
     ap.add_argument("--config", default=None, help="指定配置文件路径")
     args = ap.parse_args(argv)
 
@@ -727,6 +815,9 @@ def main(argv: list[str] | None = None) -> int:
         where = set_active(args.role, args.provider, path)
         print(f"已把 {ROLE_CN[args.role]} 供应商切到 {args.provider} 并写回 {where}")
         return 0
+
+    if args.cmd == "prompt":
+        return _handle_prompt(args)
 
     try:
         cfg = load_model_config(path)
