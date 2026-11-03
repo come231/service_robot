@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>智能客服运营台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <aside class="rail">
+    <div class="brand"><span class="brand-mark">客</span><div><strong>智能客服</strong><small>运营控制台</small></div></div>
+    <nav id="nav">
+      <button class="active" data-view="overview">运行总览</button>
+      <button data-view="knowledge">知识与检索</button>
+      <button data-view="models">模型连接</button>
+      <button data-view="prompts">提示词</button>
+      <button data-view="skills">Skills</button>
+      <button data-view="sessions">会话记录</button>
+    </nav>
+    <div class="token-box"><label>管理员密钥</label><input id="token" type="password" placeholder="生产环境必填"><button id="connect">连接后台</button></div>
+  </aside>
+  <main>
+    <header><div><h1 id="title">运行总览</h1><p id="subtitle">查看客服链路是否能够稳定回答、检索和转人工。</p></div><div class="status"><i id="status-dot"></i><span id="status-text">尚未连接</span></div></header>
+
+    <section class="view active" id="overview">
+      <div class="health-path" id="health-path"></div>
+      <div class="metrics" id="metrics"></div>
+      <div class="two-col"><article><h2>近 7 日会话</h2><div class="bars" id="daily-bars"></div></article><article><h2>指标说明</h2><div class="explain"><p><b>知识命中率</b>：在线请求至少召回一个候选的比例。</p><p><b>Recall@K</b>：使用带标准答案的数据集评测，反映应召回来源是否进入前 K 条。</p><p><b>转人工率</b>：发生转人工的会话占全部会话的比例。</p></div></article></div>
+    </section>
+
+    <section class="view" id="knowledge">
+      <div class="two-col wide-left"><article><h2>知识索引</h2><div id="knowledge-status" class="facts"></div><form id="index-form"><label>知识目录<input name="path" placeholder="留空使用启动时目录"></label><button>重建索引</button></form></article><article><h2>数据格式</h2><p class="muted">内置支持 MD、TXT、CSV、JSON、JSONL、HTML、PDF、DOCX。可通过 knowledge_connector 扩展数据库、对象存储或内部 API。</p></article></div>
+      <article><div class="section-head"><div><h2>向量切分与检索策略</h2><p>保存后立即重建索引，并写入运行配置。</p></div></div><form id="rag-form" class="form-grid">
+        <label>切分策略<select name="splitter"></select></label><label>块大小<input name="chunk_size" type="number" min="50" max="8000"></label><label>重叠长度<input name="chunk_overlap" type="number" min="0"></label>
+        <label>召回器<select name="retriever"></select></label><label>召回模式<select name="retriever_mode"><option value="hybrid">混合召回</option><option value="dense">向量召回</option><option value="sparse">关键词召回</option></select></label><label>候选数量<input name="top_k" type="number" min="1" max="200"></label>
+        <label>重排器<select name="reranker"></select></label><label>保留数量<input name="rerank_k" type="number" min="1"></label><label>最低分<input name="min_score" type="number" step="0.001" placeholder="留空关闭"></label>
+        <label class="span-2">知识目录<input name="path" placeholder="留空使用启动时目录"></label><button>应用策略并重建</button>
+      </form></article>
+      <article><h2>Recall@K 标注评测</h2><p class="muted">每行格式：问题 | 期望来源1,期望来源2</p><form id="eval-form"><textarea name="cases" rows="5" placeholder="营业时间是什么？ | faq.md"></textarea><div class="inline"><label>Top K<input name="top_k" type="number" value="5" min="1" max="50"></label><button>运行召回评测</button></div></form><pre id="eval-result"></pre></article>
+    </section>
+
+    <section class="view" id="models"><article><div class="section-head"><div><h2>模型与向量库</h2><p>密钥只从服务端环境变量读取，此页面不会返回明文。</p></div><button id="probe-models">真实连接测试</button></div><div id="model-list" class="model-list"></div><form id="model-form" class="inline"><label>生成供应商<select name="llm"></select></label><label>向量供应商<select name="embedder"></select></label><button>保存选择</button></form><p class="muted">保存供应商后需重启服务；切换向量模型会使用新的 Milvus 集合命名空间。</p><pre id="probe-result"></pre></article></section>
+
+    <section class="view" id="prompts"><article><h2>提示词配置</h2><p class="muted">修改后立即作用于后续请求。模型、Skill 和向量库配置需重启。</p><div id="prompt-editor"></div></article></section>
+    <section class="view" id="skills"><article><h2>已注册 Skills</h2><p class="muted">Skill 由 functions、触发词和提示词片段组成。业务系统只需提供接口，不进入客服编排核心。</p><div id="skill-list"></div></article></section>
+    <section class="view" id="sessions"><article><div class="section-head"><h2>最近会话</h2><button id="refresh-sessions">刷新</button></div><div id="session-list" class="table"></div></article></section>
+  </main>
+  <div id="toast" role="status"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

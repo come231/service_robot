@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from ..compat.lc import TextSplitter
 
 
@@ -14,6 +16,11 @@ class FixedSizeSplitter(TextSplitter):
 
     chunk_size: int = 500
     chunk_overlap: int = 50
+
+    def __init__(self, chunk_size: int = 500, chunk_overlap: int = 50, **kwargs):
+        super().__init__(chunk_size=chunk_size, chunk_overlap=chunk_overlap, **kwargs)
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
 
     def split_text(self, text: str) -> list[str]:
         if self.chunk_size <= 0:
@@ -36,6 +43,11 @@ class ParagraphSplitter(TextSplitter):
     chunk_size: int = 500
     chunk_overlap: int = 0
 
+    def __init__(self, chunk_size: int = 500, chunk_overlap: int = 0, **kwargs):
+        super().__init__(chunk_size=chunk_size, chunk_overlap=chunk_overlap, **kwargs)
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
+
     def split_text(self, text: str) -> list[str]:
         out: list[str] = []
         for para in text.split("\n\n"):
@@ -47,4 +59,53 @@ class ParagraphSplitter(TextSplitter):
             else:
                 for i in range(0, len(para), self.chunk_size):
                     out.append(para[i:i + self.chunk_size])
+        return out
+
+
+class SentenceSplitter(FixedSizeSplitter):
+    """按中英文句末标点聚合，适合 FAQ、工单说明和短知识。"""
+
+    def split_text(self, text: str) -> list[str]:
+        sentences = [part.strip() for part in re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
+                     if part.strip()]
+        chunks: list[str] = []
+        current = ""
+        for sentence in sentences:
+            if len(sentence) > self.chunk_size:
+                if current:
+                    chunks.append(current)
+                    current = ""
+                chunks.extend(super().split_text(sentence))
+            elif current and len(current) + len(sentence) + 1 > self.chunk_size:
+                chunks.append(current)
+                current = sentence
+            else:
+                current = f"{current}\n{sentence}".strip()
+        if current:
+            chunks.append(current)
+        return chunks
+
+
+class MarkdownHeadingSplitter(FixedSizeSplitter):
+    """保留 Markdown 标题作为每个块的语义前缀。"""
+
+    def split_text(self, text: str) -> list[str]:
+        sections: list[tuple[str, str]] = []
+        heading = ""
+        body: list[str] = []
+        for line in text.splitlines():
+            if re.match(r"^#{1,6}\s+", line):
+                if body:
+                    sections.append((heading, "\n".join(body).strip()))
+                heading, body = line.strip(), []
+            else:
+                body.append(line)
+        if body:
+            sections.append((heading, "\n".join(body).strip()))
+        out: list[str] = []
+        for title, content in sections:
+            prefix = f"{title}\n" if title else ""
+            available = max(50, self.chunk_size - len(prefix))
+            helper = FixedSizeSplitter(available, min(self.chunk_overlap, available - 1))
+            out.extend(prefix + chunk for chunk in helper.split_text(content) if chunk.strip())
         return out

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -24,8 +25,9 @@ class SqliteMemory:
 
     maxlen: int = 200
 
-    def __init__(self, db_path: str = "cs_memory.sqlite3", maxlen: int = 200):
-        self._db_path = str(Path(db_path).resolve())
+    def __init__(self, db_path: str | None = None, maxlen: int = 200):
+        self._db_path = str(Path(db_path or os.getenv("CS_MEMORY_DB", "cs_memory.sqlite3")).resolve())
+        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
         self.maxlen = maxlen
         self._local = threading.local()
         self._init_db()
@@ -212,6 +214,46 @@ class SqliteMemory:
             "active_sessions_7d": active_7d,
             "handoff_rate": round(handoffs / total * 100, 1) if total else 0.0,
             "refusal_rate": round(refusals / total * 100, 1) if total else 0.0,
+        }
+
+    def analytics(self, *, days: int = 7) -> dict:
+        """从审计记录计算在线运营指标；Recall@K 由标注评测单独计算。"""
+        self._ensure_audit_table()
+        conn = self._conn()
+        cutoff = time.time() - max(1, days) * 86400
+        rows = conn.execute(
+            "SELECT event_type, detail_json FROM audit_trail WHERE timestamp >= ?",
+            (cutoff,),
+        ).fetchall()
+        totals: dict[str, int] = {}
+        retrievals = hits = cited = 0
+        for event_type, raw in rows:
+            totals[event_type] = totals.get(event_type, 0) + 1
+            if event_type == "retrieval":
+                retrievals += 1
+                detail = json.loads(raw or "{}")
+                found = detail.get("hits") or []
+                if found:
+                    hits += 1
+                    if any(item.get("source") for item in found if isinstance(item, dict)):
+                        cited += 1
+        daily = []
+        for offset in range(days - 1, -1, -1):
+            start = time.time() - (offset + 1) * 86400
+            end = start + 86400
+            count = conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE created_at >= ? AND created_at < ?",
+                (start, end),
+            ).fetchone()[0]
+            daily.append({"timestamp": start, "sessions": count})
+        return {
+            "window_days": days,
+            "events": totals,
+            "retrieval_queries": retrievals,
+            "knowledge_hits": hits,
+            "knowledge_hit_rate": round(hits / retrievals * 100, 1) if retrievals else 0.0,
+            "citation_coverage": round(cited / hits * 100, 1) if hits else 0.0,
+            "daily_sessions": daily,
         }
 
     def record_handoff(self, thread_id: str) -> None:

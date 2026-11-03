@@ -42,17 +42,22 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     from .impl.memory_sqlite import SqliteMemory
     from .impl.rerank import DedupCompressor, IdentityCompressor
     from .impl.retriever import DenseOnlyRetriever, HybridRetriever
-    from .impl.splitter import FixedSizeSplitter, ParagraphSplitter
+    from .impl.splitter import (FixedSizeSplitter, MarkdownHeadingSplitter,
+                                ParagraphSplitter, SentenceSplitter)
     from .impl.tools_builtin import OrderStatusTool, RefundTool
 
     r = Registry()
 
     # 1 数据接入
-    r.register("knowledge_connector", "local_dir", LocalDirLoader, note="本地目录（.md/.txt）")
+    r.register("knowledge_connector", "local_dir", LocalDirLoader,
+               note="本地目录（MD/TXT/CSV/JSON/JSONL/HTML/PDF/DOCX）")
     r.register("knowledge_connector", "single_file", SingleFileLoader, note="单个文件")
     # 2 索引
     r.register("splitter", "fixed_size", FixedSizeSplitter, note="固定长度 + 重叠")
     r.register("splitter", "paragraph", ParagraphSplitter, note="先分段再切")
+    r.register("splitter", "sentence", SentenceSplitter, note="中英文句子聚合")
+    r.register("splitter", "markdown_heading", MarkdownHeadingSplitter,
+               note="按 Markdown 标题分段并保留标题上下文")
     r.register("embedder", "hash", HashEmbeddings, note="占位：无语义能力，仅跑通链路")
     # 3 检索
     r.register("retriever", "hybrid", HybridRetriever, note="dense + BM25 的 RRF 融合")
@@ -125,6 +130,9 @@ class Stack:
     store_kwargs: dict[str, Any] = field(default_factory=dict)
     namespace: str = ""
     warnings: list[str] = field(default_factory=list)
+    retriever_kwargs: dict[str, Any] = field(default_factory=dict)
+    reranker_kwargs: dict[str, Any] = field(default_factory=dict)
+    retrieval_policy: Any = None
 
     def __repr__(self) -> str:
         """**故意覆盖默认 repr**：kwargs 里带着真实 key / token，
@@ -146,12 +154,17 @@ class Stack:
     def pipeline(self, *, client: Any = None):
         from .pipeline import RagPipeline
 
-        return RagPipeline(self.registry, self.config, client=client,
+        pipeline = RagPipeline(self.registry, self.config, client=client,
                            llm_kwargs=self.llm_kwargs,
                            embedder_kwargs=self.embedder_kwargs,
                            store_kwargs=self.store_kwargs,
                            namespace=self.namespace or None,
-                           prompt_loader=self.prompt_loader)
+                           retriever_kwargs=self.retriever_kwargs,
+                           reranker_kwargs=self.reranker_kwargs,
+                           prompt_loader=self.prompt_loader,
+                           retrieval_policy=self.retrieval_policy)
+        pipeline.model_config = self.model_config
+        return pipeline
 
 
 def build_stack(*, model_config: ModelConfig | None = None,
@@ -247,6 +260,8 @@ def build_stack(*, model_config: ModelConfig | None = None,
         llm_kwargs=cfg.llm.factory_kwargs() if real["llm"] else {},
         embedder_kwargs=cfg.embedder.factory_kwargs() if real["embedder"] else {},
         store_kwargs=store_kwargs,
+        retriever_kwargs={"top_k": cfg.rag.top_k},
+        reranker_kwargs={"top_n": cfg.rag.rerank_k},
         namespace=collection_namespace(cfg.embedder) if real["embedder"] else "",
         warnings=warnings,
     )

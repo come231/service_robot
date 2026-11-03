@@ -1,0 +1,33 @@
+# Optional protocol fixture. Replace these endpoints with your OWN adapters.
+[[functions]]
+name = "inspect_record"
+description = "Read a record by its record_id. Do not invent an identifier."
+endpoint = "http://127.0.0.1:8099/inspect"
+endpoint_env = "CS_FIXTURE_INSPECT_URL"
+token_env = "CS_ADAPTER_TOKEN"
+params = { record_id = "string" }
+required = ["record_id"]
+
+[[functions]]
+name = "change_record"
+description = "Change a record value; always requires operator approval."
+endpoint = "http://127.0.0.1:8099/change"
+endpoint_env = "CS_FIXTURE_CHANGE_URL"
+token_env = "CS_ADAPTER_TOKEN"
+sensitive = true
+params = { record_id = "string", value = "string" }
+required = ["record_id", "value"]
+
+[[skills]]
+name = "record_assistance"
+description = "Optional external record capability"
+functions = ["inspect_record", "change_record"]
+triggers = ["查询记录", "修改记录"]
+prompt_fragment = "先取得记录编号；修改时还需取得目标值。不猜测编号和值。修改由人工审核后执行。"
+
+[[skills]]
+name = "knowledge_assistance"
+description = "Answer only using knowledge sources"
+functions = []
+triggers = ["营业时间"]
+prompt_fragment = "根据知识资料回答，保留引用；资料不足时明确说明。"

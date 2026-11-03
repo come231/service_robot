@@ -1,5 +1,7 @@
 # 前端：机器人形态智能客服组件
 
+当前认证、Skill 调用和人工消息回传接入方式见 [框架接入手册](../docs/framework-integration.md#6-身份与前端嵌入)。组件新增 `tokenProvider` / `accessToken`、`send(text, options)`、`threadId`、`resetSession()`、`pollMessages()`，在等待人工和审核时自动接收增量回传消息。访客页面只能持有短期访客令牌。
+
 ## 交付形态
 
 原生 Web Component，**单文件、零构建、零框架依赖**。
@@ -197,3 +199,38 @@ cd frontend && ../.venv/Scripts/python.exe -m http.server 8124
 
 - npm 包化留到迭代阶段。
 - 无「口型同步」：那需要专门的口型动画或 viseme 驱动，属模型侧的事，不是组件的事。
+
+## 机器人命名动画（2026-10 更新）
+
+`dist/robot.glb` 已替换为**带 15 个命名动画 + 骨骼蒙皮**的版本（约 20MB / 13 万三角，模型源文件见 `../Robot/机器人模型_动画.glb` 全精度版与 `../Robot/robot_anim.blend` 工程文件）。组件**零代码改动**：`<ai-cs-robot>` 的状态机会自动按名播放，CSS 假动画退化为兜底方案。
+
+### 状态机自动接线（无需改动）
+
+| 组件状态 | 播放的动画 | 内容 |
+|---|---|---|
+| `idle` | `Idle` | 呼吸浮动 + 周期眨眼 + 手臂缓摆 + 重心左右转移（循环） |
+| `talk` | `Talk` | 嘴部开合 + 点头 + 双臂交替大幅手势 + 身体节奏（循环） |
+| `thinking` | `Thinking` | 歪头 + 目光游移 + 右手托下巴 + 左手背后 + 缓慢重心踱步（循环） |
+| `sorry` | `Apologize` | 深鞠躬 + 八字眉 + 双臂后展 + 屈膝（单次） |
+
+### 其他可手动触发的动画
+
+`Blink`（眨眼）、`Angry`（生气）、`Coquettish`（撒娇）、`Cute`（卖萌）、`Jump`（跳跃）、`Roll`（前滚翻）、`Spin`（转圈）、`PhoneCall`（打电话）、`Wave`（挥手+手指摆动）、`Nod`（点头）、`Shake`（摇头）、`Sit`（坐下：坐-安坐-起立循环）、`Clap`（鼓掌）、`ThumbsUp`（点赞）。
+
+```js
+const mv = document.querySelector('model-viewer');
+mv.setAttribute('animation-name', 'Wave');   // 切换动画
+mv.play();
+// 例：客服转人工时 mv.setAttribute('animation-name','PhoneCall')
+// 例：用户好评时  mv.setAttribute('animation-name','Cute')
+```
+
+单次类动画（Jump/Roll/Spin/Wave/Apologize/Blink）首尾均为静止姿态，被 model-viewer 循环播放也不穿帮；循环类（Idle/Talk/Thinking/PhoneCall/Angry/Coquettish/Cute/Nod/Shake）本身为无缝循环。
+
+验收/演示页：`demo/anim-test.html`。打开方式二选一：**双击 `frontend/启动动画预览.bat`**（自动起本地服务器并打开浏览器，看完关闭最小化的服务器窗口即可）；或手动在 `frontend/` 目录执行 `python -m http.server 8124` 后访问 `http://127.0.0.1:8124/demo/anim-test.html`。页面可逐个试播全部 15 个命名动画。
+
+### 模型侧实现备注
+
+- 表情系统（v2 样式，2026-10-24 按参考图更新）：面部屏幕上的发光五官为叠加小面片——**竖椭圆大眼（各带左上白色高光点，随眨眼一起动）** + **粗圆头微笑弧嘴（默认即微笑）** + 橙色眉（生气/难过时滑出）。绑定专用骨骼 `eye.L/R`、`mouth`、`brow.L/R`：眨眼=眼睛压扁并微降、说话=弧线粗细脉动、生气=弧线翻转成撇嘴+怒眉、难过=小撇嘴+八字眉，全部为骨骼 TRS 动画，任何 glTF 运行时原生支持。
+- 骨架（2026-10-24 精细化改造后）：34 关节——新增大腿/小腿（可屈膝坐下）、手掌+三指+拇指（可拍手/点赞/手指摆动）；腿部与手部为带关节环的分段几何，靴子与手掌独立部件（root/hips/chest/neck/head/ear.L/R/肩-臂-手×2/foot×2 + 5 面部骨），自动权重蒙皮。
+- 减面版与全精度版动画完全一致；后续可在 `Robot/robot_anim.blend` 中继续调整动画后重新导出。

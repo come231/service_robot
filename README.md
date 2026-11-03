@@ -1,5 +1,9 @@
 # 智能客服框架（单租户 · 可替换可组装）
 
+> 协议与闭环验收入口：[框架接入与闭环验收手册](docs/framework-integration.md)。业务系统部署、低侵入前端接入、Skill/Prompt 替换、知识切分、管理后台和上线检查见 [生产接入操作手册](docs/production-integration-manual.md)。
+> 已补齐 Skill 调度、统一 HTTP/Python 能力接口、独立会话归属、敏感操作人工审核、异常核实及人工回复回传。
+> 不依赖真实业务平台即可运行两个独立进程的协议验收：见手册 §3。下方早期实测记录保留为历史依据；当前运行能力与边界以新手册为准。
+
 决策与选型见 `智能客服框架-需求与选型-v3.md`（当前有效版本）。
 模型接入（OpenAI 兼容协议）见 `智能客服框架-模型接入说明.md`。
 调研与可行性依据见 `智能客服核心技术调研报告.md`、`智能客服通用框架可行性分析.md`。
@@ -53,9 +57,9 @@ cd backend
 ```bash
 cd backend
 PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config show        # 现在在跑什么（key 打码）
-PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use llm deepseek
-PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use embedder qwen   # 阿里百炼 Qwen3-Embedding
-cp .env.example .env        # 填 DEEPSEEK_API_KEY=sk-xxxx / DASHSCOPE_API_KEY=sk-xxxx
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use llm qwen
+PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config use embedder qwen
+cp .env.example .env        # 填 DASHSCOPE_API_KEY=sk-xxxx
 PYTHONPATH=src ../.venv/Scripts/python.exe -m cs_framework.config check --live  # 真连一次
 ```
 
@@ -76,37 +80,38 @@ on_unreachable = "fail"            # fail（默认）| memory
 
 | 项 | 状态 |
 |---|---|
-| 后端测试 | **138 通过 / 4 跳过 / 0 失败**（实测；Milvus 容器 `milvus-standalone` 未运行，4 项集成用例跳过，启动后共 142 项） |
-| 黄金评测集 | **11 条：离线 11/11，实时 11/11**（2026-10-19 实测，`evals/run.py`） |
+| 后端测试 | **169 通过 / 0 跳过 / 0 失败**（2026-11-04 实测，包含真实 Milvus 集成） |
+| 黄金评测集 | **11 条：离线 11/11**；真实业务接入后应扩充为业务标注集 |
 | 模型超时/限流降级 | 未吐字 → 受控拒答；吐字后失败 → 受控 `error` 帧。两种都保持 HTTP 200、SSE 正常收尾（`tests/test_api.py`） |
 | SSE 解析器回归 | **7 通过 / 0 失败**（真实浏览器内执行） |
 | 3D 状态机与降级回归 | **12 通过 / 0 失败**（真实浏览器内执行，`demo/test-robot.html`） |
 | 启动器开合回归 | **15 通过 / 0 失败**（真实浏览器内执行，`demo/test-launcher.html`） |
 | 端到端 | 浏览器 → SSE → LangGraph → 拒答/作答/转人工，**全部真跑通** |
 | 端到端（真实模型实现） | 真 uvicorn + 真 HTTP + 真 SSE，`token` 流式吐字 → `done` 带 citations |
-| 真实生成模型 | DeepSeek `deepseek-chat`（`check --live` 实测 3.21s）；真实问答端到端：21 个 token 帧 + `done(stage=answered, citations=1, doc_id=faq.md#0)` |
-| 真实向量模型 | 阿里百炼 `text-embedding-v4`（Qwen3-Embedding），实测 dim=1024、2.68s |
-| 真实向量库 | **Milvus 2.6.25**（Docker）：集合 `kb__qwen_text_embedding_v4_1024`，dim 1024 |
+| 真实生成模型 | 阿里百炼 `qwen-plus`，真实流式回答与 citations 已通过 `verify_real_stack.py` |
+| 真实向量模型 | 阿里百炼 `text-embedding-v4`，实测 dim=1024 |
+| 真实向量库 | **Milvus**：建索引、计数、召回、维度守卫与临时集合清理均通过 |
 | 3D 形象 | `dist/robot.glb` 已就位并加载成功（83MB / 约 1.5–2.4s）；**无命名动画，四态暂用 CSS 反馈** |
 | 转人工 interrupt/resume | 已验证（挂起 → 提交人工回复 → 恢复） |
-| 扩展点 | **9 个**，默认 **20 个**实现；`GET /api/extensions` 自描述 |
+| 管理后台 | `/admin/` 独立运营台，浏览器导航/API/控制台错误检查通过 |
+| 扩展点 | 9 个公开扩展点；`GET /api/extensions` 自描述 |
 | 模型接入 | 生成/向量两层各 2 个实现（占位 + OpenAI 兼容协议的真实实现），可自由切换供应商 |
 | 向量库 | 3 个实现：Milvus（真服务）/ Qdrant（可内存可服务）/ 内存（离线测试与临时演示） |
 | 架构门禁 | 分层与依赖方向由 `tests/contract/test_layering.py` 强制 |
 
 ## 已知缺口（不是「暂时」，是需要你决策）
 
-1. **key 只在本机 `.env`（不入库）** —— 本机已配置 DeepSeek `DEEPSEEK_API_KEY`，
-   生成层实测连通并跑通真实 SSE 问答；新克隆/换机器仍需按上文自行填 key，
+1. **key 只在本机 `.env`（不入库）** —— 当前默认使用 Qwen 生成与向量模型，
+   已跑通真实 SSE 问答；新克隆/换机器仍需按上文自行填 key，
    否则该层按设计退回占位实现（`template` 抽取式）并在 `/api/config` 与日志里如实说明。
-   向量层为百炼 Qwen3-Embedding，数据已落 Milvus。
+   向量数据落入 Milvus；其他供应商预设仍可在管理后台选择，重启后生效。
 2. **模型缺命名动画** —— `dist/robot.glb` 一个命名动画都没有（也没有骨骼），
    所以「说话/思考/出错」目前是 CSS 反馈而非真动画。补上 `Idle` / `Talk`
    后不改代码即自动切换（详见 `frontend/README.md`）。
    另外 83MB / 150 万三角面 / 35MB 贴图对移动端不现实，需要减面与压缩。
-3. **拒答目前主要靠「空索引」触发**。默认实现下玩具夹具只有 1 个分块，向量召回几乎总是能返回东西，所以「低置信拒答」几乎不会命中。真实语料 + 阈值标定是二期的事。
+3. **低置信阈值必须按真实语料标定**。管理后台可配置阈值并运行 Recall@K 标注评测，但仓库夹具得出的阈值不能直接用于生产。
 4. **无多租户**（已定为后续迭代，实测资料存于 v3 附录 A）。
-5. **`memory` 默认是进程内存**（`inproc`），违反高并发约束 H1，仅供开发。生产需换成 DB 实现。
+5. **默认会话存储为 SQLite**，适合单实例与中小规模部署；多实例生产部署应实现共享数据库 MemoryStore。
 6. **评测集仍是最小夹具** —— 已有 11 条黄金集（离线/实时均 11/11，见 `evals/README.md`），
    但覆盖的是夹具而非真实业务分布；接真实语料后仍需扩充，并据此标定低置信拒答（v3 风险 #7）。
 7. **供应商与向量库尚未热切换**：改配置需重启进程（理由见《模型接入说明》§8）。

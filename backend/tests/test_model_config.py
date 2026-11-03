@@ -77,14 +77,14 @@ def test_shipped_config_parses_and_defaults_are_sane():
     cfg = load_model_config(root=REPO, read_env_files=False)
     assert cfg.source and cfg.source.name == "models.toml"
     assert "deepseek" in cfg.providers and "qwen" in cfg.providers
-    assert cfg.llm.provider == "deepseek"
+    assert cfg.llm.provider == "qwen"
     assert cfg.embedder.provider == "qwen", "向量默认走阿里云百炼（Qwen3-Embedding）"
     assert cfg.embedder.model == "text-embedding-v4"
     assert cfg.vectorstore.kind == "milvus", "默认接真实向量库 Milvus"
     assert cfg.vectorstore.collection == "kb"
-    # 两个远程供应商都需要 key，所以「没配 key」时都应该如实报缺
+    # 默认两层都走远程 Qwen，所以「没配 key」时都应该如实报缺
     assert not cfg.llm.ready and not cfg.embedder.ready
-    assert any("DEEPSEEK_API_KEY" in p and ".env" in p for p in cfg.llm.problems), \
+    assert any("DASHSCOPE_API_KEY" in p and ".env" in p for p in cfg.llm.problems), \
         cfg.llm.problems
     assert any("DASHSCOPE_API_KEY" in p for p in cfg.embedder.problems), cfg.embedder.problems
 

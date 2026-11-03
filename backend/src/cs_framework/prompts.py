@@ -19,14 +19,16 @@ from __future__ import annotations
 
 import os
 import re
+import json
+import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
 
 # ── TOML 写入 ────────────────────────────────────────────────────────────
-# Python 3.11 的 tomllib 只读不写，这里用行级补丁（patch）方式更新已有键，
-# 保留文件中所有注释、空行、键顺序。
-# 只处理本文件实际用到的 TOML 子集：[section] 下的字面量字符串与整数。
+# Parse and normalize the prompt-only TOML subset before atomic replacement.
+# Values are preserved; comments/formatting are normalized on API writes.
 
 def _patch_toml_key(text: str, section: str, key: str, value: str) -> str:
     """在 TOML 文本中，更新 [section] 下 key 的值为 value。
@@ -34,36 +36,34 @@ def _patch_toml_key(text: str, section: str, key: str, value: str) -> str:
     section 支持点号路径，如 "profile.ecommerce" 匹配 [profile.ecommerce]。
     若 section/key 不存在则在 section 末尾追加。
     """
-    header = f"[{section}]"
-    escaped_header = re.escape(header)
-    header_pat = re.compile(rf"^\s*{escaped_header}\s*$", re.MULTILINE)
+    if not re.fullmatch(r"default|refusal_messages|profile\.[A-Za-z0-9_-]+", section):
+        raise ValueError("Unsupported prompt section")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        raise ValueError("Invalid prompt key")
+    data = tomllib.loads(text)
+    target = data
+    for part in section.split("."):
+        target = target.setdefault(part, {})
+    target[key] = value
+    lines = []
 
-    if not header_pat.search(text):
-        # section 不存在：在文件末尾追加
-        text = text.rstrip("\n") + f"\n\n{header}\n{key} = {_toml_value(value)}\n"
-        return text
+    def emit(table, parts):
+        scalars = {k: v for k, v in table.items() if not isinstance(v, dict)}
+        if scalars:
+            lines.append("[" + ".".join(json.dumps(p) for p in parts) + "]")
+            for name, content in scalars.items():
+                if not isinstance(content, str):
+                    raise ValueError("Prompt configuration values must be strings")
+                lines.append(json.dumps(name) + " = " + json.dumps(content, ensure_ascii=False))
+            lines.append("")
+        for name, child in table.items():
+            if isinstance(child, dict):
+                emit(child, parts + [name])
 
-    # 定位 section 的范围
-    m = header_pat.search(text)
-    sec_start = m.end()
-    # 下一个 section 头或 EOF
-    next_sec = re.compile(r"^\s*\[", re.MULTILINE)
-    m2 = next_sec.search(text, sec_start)
-    sec_end = m2.start() if m2 else len(text)
-    section_body = text[sec_start:sec_end]
-
-    # 在该 section 内找 key（支持 = 后跟任意值直到行尾）
-    key_pat = re.compile(rf"^(\s*{re.escape(key)}\s*=\s*).*", re.MULTILINE)
-    km = key_pat.search(section_body)
-    if km:
-        # 已存在：替换值部分（只替换到行尾，多行值也只替换第一行后的部分需要额外处理）
-        new_line = f"{km.group(1)}{_toml_value(value)}"
-        new_body = section_body[:km.start()] + new_line + section_body[km.end():]
-        return text[:sec_start] + new_body + text[sec_end:]
-    else:
-        # key 不存在：追加到 section 末尾
-        new_body = section_body.rstrip("\n") + f"\n{key} = {_toml_value(value)}\n"
-        return text[:sec_start] + new_body + text[sec_end:]
+    emit(data, [])
+    result = "\n".join(lines)
+    tomllib.loads(result)
+    return result
 
 
 def _toml_value(value: str) -> str:
@@ -155,7 +155,24 @@ class PromptLoader:
         try:
             text = self._path.read_text(encoding="utf-8")
             new_text = _patch_toml_key(text, section, key, value)
-            self._path.write_text(new_text, encoding="utf-8")
+            parsed = tomllib.loads(new_text)
+            profiles = [parsed.get("default", {})] + [dict(parsed.get("default", {}), **p)
+                       for p in parsed.get("profile", {}).values()]
+            for profile in profiles:
+                try:
+                    profile.get("user", "{context}{question}").format(context="", question="")
+                    profile.get("system_with_skill", "").format(skill_name="", skill_prompt="")
+                except (KeyError, IndexError) as exc:
+                    raise ValueError("Unsupported prompt template variable") from exc
+            # Never leave a half-written TOML file for a concurrent reader.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent,
+                                             suffix=".tmp", delete=False) as temporary:
+                temporary.write(new_text)
+                temporary_path = Path(temporary.name)
+            try:
+                os.replace(temporary_path, self._path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
             # 重载以同步内存状态
             self._loaded = False
             self.load(self._profile)

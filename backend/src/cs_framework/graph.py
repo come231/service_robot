@@ -37,6 +37,8 @@ class ChatState(TypedDict, total=False):
     citations: list[dict]
     handoff: dict[str, Any]
     history: list[list[str]]
+    skill_name: str
+    skill_prompt: str
 
 
 def should_handoff(query: str, history: list[list[str]]) -> str | None:
@@ -67,7 +69,7 @@ def _hit_to_dict(h) -> dict:
 
 def build_graph(pipeline, *, checkpointer=None):
     def node_retrieve(state: ChatState) -> ChatState:
-        hits = pipeline.retrieve(state["query"])
+        hits = pipeline.retrieve(state["query"], history=state.get("history"))
         return {"hits": [_hit_to_dict(h) for h in hits]}
 
     def node_refuse(state: ChatState) -> ChatState:
@@ -87,10 +89,13 @@ def build_graph(pipeline, *, checkpointer=None):
         return {"phase": "done", "handoff": {"reason": reason, "human_reply": reply}}
 
     def node_prepare(state: ChatState) -> ChatState:
+        from .interfaces.types import SkillSpec
         hits = [Retrieved(document=_dict_to_doc(h), score=h["score"],
                           retriever=h["retriever"]) for h in state.get("hits", [])]
         return {"phase": "generate",
-                "prompt": pipeline.build_prompt(state["query"], hits),
+                "prompt": pipeline.build_prompt(state["query"], hits, history=state.get("history"),
+                    skill=SkillSpec(name=state.get("skill_name", ""), description="",
+                                    prompt_fragment=state.get("skill_prompt", "")) if state.get("skill_name") else None),
                 "citations": state.get("hits", [])}
 
     def route(state: ChatState) -> str:
@@ -133,7 +138,7 @@ def make_checkpointer(kind: str | None = None, *, sqlite_path: str = "cs_state.s
         from langgraph.checkpoint.memory import InMemorySaver
 
         return InMemorySaver()
-    conn = sqlite3.connect(sqlite_path, check_same_thread=False)
+    conn = sqlite3.connect(os.getenv("CS_CHECKPOINT_DB", sqlite_path), check_same_thread=False)
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     saver = SqliteSaver(conn)

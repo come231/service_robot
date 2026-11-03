@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import time
 from pathlib import Path
@@ -14,9 +15,20 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from ..index_gate import IndexBusy
+
 logger = logging.getLogger("cs_framework.admin")
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+def check_index_path(app, path: str):
+    root = app.state.kb_root
+    target = Path(path).resolve()
+    if target != root and root not in target.parents:
+        raise HTTPException(403, "Index path must stay inside the configured knowledge root")
+    if not target.exists():
+        raise HTTPException(400, "Knowledge path does not exist")
 
 # ── 工具函数 ────────────────────────────────────────────────────────────
 
@@ -62,6 +74,8 @@ def dashboard(request: Request) -> dict:
 
     return {
         "stats": stats,
+        "analytics": mem.analytics(days=7) if mem is not None and hasattr(mem, "analytics") else {},
+        "latest_evaluation": getattr(request.app.state, "latest_evaluation", None),
         "store": store_info,
         "config": {
             "llm": pipeline.config.llm,
@@ -152,6 +166,16 @@ def get_models(request: Request) -> dict:
     if cfg is None:
         return {"error": "模型配置未加载"}
 
+    providers = {}
+    if cfg.source and Path(cfg.source).is_file():
+        import tomllib
+        with Path(cfg.source).open("rb") as stream:
+            raw_providers = tomllib.load(stream).get("providers", {})
+        providers = {
+            name: {key: value for key, value in item.items()
+                   if key in {"label", "base_url", "llm_model", "embed_model", "embed_dim", "note"}}
+            for name, item in raw_providers.items()
+        }
     return {
         "active": cfg.describe(),
         "providers": {
@@ -163,8 +187,8 @@ def get_models(request: Request) -> dict:
                 "embed_dim": p.get("embed_dim"),
                 "note": p.get("note", ""),
             }
-            for name, p in cfg._raw.get("providers", {}).items()
-        } if hasattr(cfg, "_raw") else {},
+            for name, p in providers.items()
+        },
         "vectorstore": {
             "kind": cfg.vectorstore.kind,
             "collection": cfg.vectorstore.collection,
@@ -172,6 +196,31 @@ def get_models(request: Request) -> dict:
             "on_unreachable": cfg.vectorstore.on_unreachable,
         },
     }
+
+
+class ActiveModelUpdate(BaseModel):
+    llm: str
+    embedder: str
+
+
+@router.put("/models/active")
+def update_active_models(request: Request, body: ActiveModelUpdate) -> dict:
+    """选择已声明的供应商；模型生命周期仍由进程重启负责。"""
+    from ..config import ModelConfigError, set_active
+
+    cfg = request.app.state.model_config
+    if cfg is None or cfg.source is None:
+        raise HTTPException(503, "模型配置文件未加载")
+    available = set(cfg.providers)
+    if body.llm not in available or body.embedder not in available:
+        raise HTTPException(422, f"未知供应商，可用：{sorted(available)}")
+    try:
+        set_active("llm", body.llm, cfg.source)
+        set_active("embedder", body.embedder, cfg.source)
+    except ModelConfigError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True, "restart_required": True,
+            "active": {"llm": body.llm, "embedder": body.embedder}}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -208,7 +257,113 @@ def get_rag_config(request: Request) -> dict:
             ep["key"]: [impl["name"] for impl in ep["implementations"]]
             for ep in reg.describe()["extension_points"]
         },
+        "runtime": pipeline.runtime_settings(),
     }
+
+
+class RagUpdate(BaseModel):
+    splitter: str
+    chunk_size: int = 500
+    chunk_overlap: int = 50
+    retriever: str = "hybrid"
+    retriever_mode: str = "hybrid"
+    top_k: int = 20
+    reranker: str = "identity"
+    rerank_k: int = 5
+    min_score: float | None = None
+    path: str | None = None
+
+
+@router.put("/rag")
+def update_rag_config(request: Request, body: RagUpdate) -> dict:
+    """应用并持久化检索策略，同时重建知识索引。"""
+    app = request.app
+    target = str(Path(body.path).resolve()) if body.path else str(app.state.kb_root)
+    check_index_path(app, target)
+    settings = body.model_dump(exclude={"path"})
+    if body.retriever == "dense_only":
+        settings["retriever_mode"] = "dense"
+    try:
+        report = app.state.pipeline.reconfigure_and_index([target], **settings)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except IndexBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        app.state.index_error = "RAG strategy update failed; previous component selection restored"
+        raise HTTPException(500, f"策略应用失败：{exc}") from exc
+    app.state.index_error = None
+    app.state.index_report = {"documents": report.documents, "chunks": report.chunks,
+                              "sources": report.sources}
+    runtime_path = app.state.runtime_settings_path
+    runtime_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = runtime_path.with_suffix(".tmp")
+    temp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp, runtime_path)
+    return {"ok": True, "runtime": app.state.pipeline.runtime_settings(),
+            "index": app.state.index_report}
+
+
+class EvaluationCase(BaseModel):
+    query: str
+    expected_sources: list[str]
+
+
+class EvaluationRequest(BaseModel):
+    cases: list[EvaluationCase]
+    top_k: int = 5
+
+
+@router.post("/rag/evaluate")
+def evaluate_retrieval(request: Request, body: EvaluationRequest) -> dict:
+    """用带标注的 query/source 集计算宏平均 Recall@K。"""
+    if not body.cases or len(body.cases) > 500:
+        raise HTTPException(422, "cases must contain 1 to 500 items")
+    if not 1 <= body.top_k <= 50:
+        raise HTTPException(422, "top_k must be between 1 and 50")
+    details = []
+    recalls = []
+    for case in body.cases:
+        expected = set(case.expected_sources)
+        if not expected:
+            raise HTTPException(422, "expected_sources cannot be empty")
+        hits = request.app.state.pipeline.retrieve(case.query)[:body.top_k]
+        actual = [str(hit.document.metadata.get("source", "")) for hit in hits]
+        matched = expected.intersection(actual)
+        recall = len(matched) / len(expected)
+        recalls.append(recall)
+        details.append({"query": case.query, "expected_sources": sorted(expected),
+                        "actual_sources": actual, "matched_sources": sorted(matched),
+                        "recall": round(recall, 4)})
+    result = {"top_k": body.top_k, "case_count": len(details),
+              "recall_at_k": round(sum(recalls) / len(recalls) * 100, 2),
+              "evaluated_at": time.time(), "details": details}
+    request.app.state.latest_evaluation = result
+    return result
+
+
+@router.post("/models/probe")
+def probe_models(request: Request) -> dict:
+    """对当前向量和生成模型各发一次最小请求，返回连接结果与耗时。"""
+    from ..compat.lc import HumanMessage
+
+    pipeline = request.app.state.pipeline
+    result = {}
+    for role, call in {
+        "embedder": lambda: pipeline.embedder.embed_query("连接测试"),
+        "llm": lambda: pipeline.llm.invoke([HumanMessage(content="只回复 OK")]),
+    }.items():
+        started = time.perf_counter()
+        try:
+            value = call()
+            result[role] = {"ok": True,
+                            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                            "dimension": len(value) if role == "embedder" else None}
+        except Exception as exc:
+            result[role] = {"ok": False,
+                            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                            "error": type(exc).__name__}
+    return result
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -217,7 +372,7 @@ def get_rag_config(request: Request) -> dict:
 
 
 class IndexRequest(BaseModel):
-    path: str
+    path: str | None = None
     recreate: bool = False
 
 
@@ -225,10 +380,17 @@ class IndexRequest(BaseModel):
 def reindex(request: Request, body: IndexRequest) -> dict:
     """重建知识库索引。"""
     pipeline = request.app.state.pipeline
+    target = str(Path(body.path).resolve()) if body.path else str(request.app.state.kb_root)
+    check_index_path(request.app, target)
     try:
-        report = pipeline.index([body.path], recreate=body.recreate)
+        report = pipeline.index([target], recreate=body.recreate)
+    except IndexBusy as e:
+        raise HTTPException(409, str(e)) from e
     except Exception as e:
+        request.app.state.index_error = "Knowledge index update failed; check server logs"
         raise HTTPException(500, f"索引失败：{e}") from e
+    request.app.state.index_error = None
+    request.app.state.index_report = {"documents": report.documents, "chunks": report.chunks, "sources": report.sources}
     return {
         "documents": report.documents,
         "chunks": report.chunks,
@@ -283,7 +445,10 @@ def update_prompt(request: Request, body: PromptUpdate) -> dict:
         raise HTTPException(503, "提示词配置未加载")
     if not hasattr(loader, "set"):
         raise HTTPException(501, "当前提示词加载器不支持写操作")
-    ok = loader.set(body.section, body.key, body.value)
+    try:
+        ok = loader.set(body.section, body.key, body.value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     if not ok:
         raise HTTPException(500, "提示词写入失败")
     return {"ok": True, "section": body.section, "key": body.key}
@@ -296,28 +461,28 @@ def update_prompt(request: Request, body: PromptUpdate) -> dict:
 
 @router.post("/reload")
 def reload_config(request: Request) -> dict:
-    """热重载 models.toml：重新解析配置并更新 app.state.model_config，
-    同时重建 prompt_loader 以反映 prompts.toml 的变更。"""
-    from ...config import load_model_config
-
+    """Reload prompts; model/store/Skill lifecycle changes require a restart."""
     app = request.app
-    try:
-        cfg = load_model_config()
-    except Exception as e:
-        raise HTTPException(400, f"配置重载失败：{e}") from e
 
-    app.state.model_config = cfg
+    # Models/stores cannot be swapped safely under active streams. Their lifecycle
+    # belongs to process startup; expose this limitation instead of lying about it.
     # 同时重载提示词加载器
-    from ...prompts import PromptLoader
+    from ..prompts import PromptLoader
 
-    loader = PromptLoader()
+    previous = getattr(app.state, "prompt_loader", None)
+    loader = PromptLoader(str(previous.path) if previous else None)
     try:
         loader.load()
         app.state.prompt_loader = loader
-    except Exception:
-        pass  # 保留旧 loader
+        app.state.pipeline._prompt_loader = loader
+        if app.state.stack is not None:
+            app.state.stack.prompt_loader = loader
+    except Exception as exc:
+        raise HTTPException(400, "Prompt configuration is invalid; previous configuration retained") from exc
 
-    return {"ok": True, "source": str(cfg.source), "ready_roles": cfg.ready_roles()}
+    return {"ok": True, "prompts_applied": True, "models_applied": False,
+            "restart_required_for": ["models.toml", "capabilities.toml", "environment"],
+            "source": str(loader.path)}
 
 
 # ═══════════════════════════════════════════════════════════════════════════

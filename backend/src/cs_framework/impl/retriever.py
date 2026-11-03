@@ -34,6 +34,7 @@ class HybridRetriever(BaseRetriever):
     _embedder: object = PrivateAttr(default=None)
     _docs: list = PrivateAttr(default_factory=list)   # 稀疏侧的全量分块（内存）
     _bm25: object = PrivateAttr(default=None)
+    _index_valid: bool = PrivateAttr(default=True)
 
     def __init__(self, *, store: Any | None = None, embedder: Any | None = None, **kw: Any):
         super().__init__(**kw)
@@ -52,9 +53,11 @@ class HybridRetriever(BaseRetriever):
 
     # ── 索引 ────────────────────────────────────────────────────────────
     def index(self, docs: list[Document]) -> int:
-        self._docs = list(docs)
         if not docs:
+            self._store.drop()
+            self._docs = []
             self._bm25 = None
+            self._index_valid = True
             return 0
 
         self._store.ensure()                       # 幂等；维度不一致时由存储层拒绝
@@ -62,14 +65,21 @@ class HybridRetriever(BaseRetriever):
         vectors = self._embedder.embed_documents(texts)
         payloads = [{"page_content": texts[i], "metadata": dict(docs[i].metadata)}
                     for i in range(len(docs))]
-        written = self._store.upsert(list(range(len(docs))), vectors, payloads)
-
         from rank_bm25 import BM25Okapi
 
         from .text import tokenize
 
         corpus = [tokenize(t) or [""] for t in texts]
-        self._bm25 = BM25Okapi(corpus)
+        bm25 = BM25Okapi(corpus)
+        # Prepare all remote embeddings before touching the serving snapshot.
+        # Once replacement starts, failures disable reads until a successful rebuild.
+        self._index_valid = False
+        self._store.drop()
+        self._store.ensure()
+        written = self._store.upsert(list(range(len(docs))), vectors, payloads)
+        self._docs = list(docs)
+        self._bm25 = bm25
+        self._index_valid = True
         return written
 
     # ── 召回 ────────────────────────────────────────────────────────────
@@ -94,6 +104,8 @@ class HybridRetriever(BaseRetriever):
         return out
 
     def _get_relevant_documents(self, query: str, *, run_manager=None) -> list[Document]:
+        if not self._index_valid:
+            raise RuntimeError("Knowledge index replacement failed; rebuild before serving queries")
         limit = max(1, self.top_k)
         if self.mode == "dense":
             ranked, fused = self._dense(query, limit), {}

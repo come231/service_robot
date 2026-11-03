@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>框架接入组件回归</title>
+<body><h1>框架接入组件回归</h1><pre id="out">运行中…</pre>
+<ai-cs-bot id="bot" endpoint="/api/chat"></ai-cs-bot>
+<script type="module">
+import '../dist/ai-cs-bot.js';
+const bot = document.querySelector('#bot');
+const requests = [], results = [];
+let responseFrames = [], deliveries = [], status = 'active';
+const originalFetch = window.fetch;
+window.fetch = async (url, options = {}) => {
+  requests.push({url: String(url), options});
+  if (String(url).includes('/messages')) {
+    const after = Number(new URL(url, location.href).searchParams.get('after'));
+    const messages = deliveries.filter(item => item.id > after);
+    return Response.json({status, messages, cursor: messages.at(-1)?.id || after});
+  }
+  const text = responseFrames.map(([event, data]) => `event: ${event}\r\ndata: ${JSON.stringify({thread_id:'T1', ...data})}\r\n\r\n`).join('');
+  return new Response(new TextEncoder().encode(text), {headers:{'Content-Type':'text/event-stream'}});
+};
+const assert = (value, message) => { if (!value) throw new Error(message); };
+async function check(name, fn) {
+  try { await fn(); results.push({name, ok:true}); }
+  catch (error) { results.push({name, ok:false, detail:error.message}); }
+}
+bot.tokenProvider = async () => 'short-lived-visitor';
+await check('访客令牌和显式 Skill 参数发送', async () => {
+  responseFrames = [['token',{text:'能力结果'}],['done',{stage:'answered',citations:[]}]];
+  const events = await bot.send('读取资源', {skill:'resource',function:'inspect',arguments:{id:'R1'}});
+  const request = requests.at(-1);
+  assert(request.options.headers.Authorization === 'Bearer short-lived-visitor', '访客令牌未发送');
+  const body = JSON.parse(request.options.body);
+  assert(body.skill === 'resource' && body.function === 'inspect' && body.arguments.id === 'R1', 'Skill 参数丢失');
+  assert(events.at(-1).event === 'done' && bot.threadId === 'T1', '会话或流未完成');
+});
+await check('引用字段只能渲染文本', async () => {
+  responseFrames = [['token',{text:'回答'}],['done',{stage:'answered',citations:[{source:'<img src=x onerror=alert(1)>',doc_id:'unsafe#0'}]}]];
+  await bot.send('引用测试');
+  assert(!bot.shadowRoot.querySelector('.meta img'), '引用字段被当成 HTML');
+  assert(bot.shadowRoot.querySelector('.meta').textContent.includes('<img'), '引用文本丢失');
+});
+await check('人工消息增量拉取且不重复展示', async () => {
+  deliveries = [{id:1,role:'agent',content:'人工消息',created_at:1}];
+  await bot.pollMessages();
+  await bot.pollMessages();
+  const matching = [...bot.shadowRoot.querySelectorAll('.msg')].filter(node => node.textContent === '人工消息');
+  assert(matching.length === 1, '消息重复或丢失');
+  assert(requests.at(-1).url.endsWith('after=1'), '增量游标未发送');
+});
+await check('转人工后自动接收回复并恢复', async () => {
+  responseFrames = [['handoff',{reason:'等待人工'}],['done',{stage:'handoff'}]];
+  deliveries.push({id:2,role:'agent',content:'自动送达回复',created_at:2});
+  await bot.send('转人工');
+  await new Promise(resolve => setTimeout(resolve, 1400));
+  assert(bot.shadowRoot.querySelector('.msgs').textContent.includes('自动送达回复'), '没有自动接收回复');
+  assert(bot._waitingForHuman === false, '回复后没有停止轮询');
+});
+await check('缺少 done 的中断流有明确错误', async () => {
+  responseFrames = [['token',{text:'半句'}]];
+  await bot.send('断流');
+  assert(bot.shadowRoot.querySelector('.msgs').textContent.includes('响应流未完整结束'), '断流被当作成功');
+});
+await check('切换用户时清空会话、消息和增量游标', async () => {
+  bot.resetSession();
+  assert(bot.threadId === null && bot._deliveryCursor === 0 && !bot._busy, '会话状态残留');
+  assert(bot.shadowRoot.querySelector('.msgs').childElementCount === 0, '旧用户消息残留');
+});
+window.fetch = originalFetch;
+window.__RESULT__ = {pass:results.filter(r=>r.ok).length, fail:results.filter(r=>!r.ok).length, results};
+document.querySelector('#out').textContent = JSON.stringify(window.__RESULT__, null, 2);
+</script></body></html>

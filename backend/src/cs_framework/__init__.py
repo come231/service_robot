@@ -5,3 +5,7 @@
 """
 
 __version__ = "0.1.0"
+
+from .retrieval import RetrievalPolicy
+
+__all__ = ["RetrievalPolicy"]

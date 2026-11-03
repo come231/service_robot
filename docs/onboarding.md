@@ -1,7 +1,33 @@
 # 接入指南：从零到跑通
 
+> **当前版本入口已迁移至 [框架接入与闭环验收手册](framework-integration.md)。**
+> 请按新手册执行安装、启动、身份认证、Skill 接入与闭环验收。本文保留早期方案与说明，以下旧命令和热重载描述不作为当前执行依据。
+
 > 目标读者：在自己的项目里集成智能客服框架的开发者。
 > 预计用时：首次 30 分钟（含模型 key 申请）；之后 5 分钟。
+
+## 核心设计：零侵入
+
+框架对你们的业务代码**几乎没有任何侵入**：
+
+| 维度 | 说明 |
+|---|---|
+| **数据库** | 客服系统使用独立的 SQLite/PostgreSQL，与业务数据库物理隔离，不共享表结构 |
+| **代码依赖** | 业务代码不需要 `import cs_framework`，不需要引入任何框架依赖 |
+| **集成方式** | 唯一的交集是 **tool 扩展点**——客服通过 RPC（HTTP/gRPC）远程调用你们已有的业务接口 |
+| **可拔插** | 停止客服服务不影响业务系统运行；换另一个客服方案也不需要改动业务代码 |
+
+```
+你的业务系统                             智能客服框架
+┌──────────────┐                    ┌──────────────────┐
+│ 业务数据库    │                    │ cs_memory.sqlite3 │  ← 独立数据库
+│ (不动)       │                    │ cs_state.sqlite3  │
+├──────────────┤                    ├──────────────────┤
+│ 业务接口     │◄──── RPC ──────│ tool 扩展点        │  ← 唯一交汇点
+│ POST /orders │    (HTTP/gRPC)    │ QueryOrderTool    │
+│ GET  /refunds│                    │ RequestRefundTool │
+└──────────────┘                    └──────────────────┘
+```
 
 ## 目录
 
@@ -312,18 +338,29 @@ from my_project.loader import MyDBLoader
 r.register("knowledge_connector", "my_db", MyDBLoader)
 ```
 
-**Tool 示例**——查订单：
+**Tool 示例**——通过 RPC 调用业务接口查订单：
 
 ```python
 from langchain_core.tools import BaseTool
+import httpx  # 或 grpc，随你们的技术栈
 
 class QueryOrderTool(BaseTool):
+    """查询用户订单——通过 HTTP 调用业务系统接口，零侵入。"""
     name: str = "query_order"
-    description: str = "查询用户最近的订单状态"
+    description: str = "查询用户最近的订单状态。需要 user_id。"
 
-    def _run(self, **kwargs) -> str:
-        # 你的业务逻辑
-        return json.dumps({"orders": [...]})
+    # 业务系统的地址（从环境变量读取，不硬编码）
+    business_api: str = "http://your-business-api.internal"
+
+    def _run(self, user_id: str = "", **kwargs) -> str:
+        # → 调用你们已有的业务接口，不碰业务数据库 ←
+        resp = httpx.get(
+            f"{self.business_api}/orders",
+            params={"user_id": user_id},
+            timeout=5,
+        )
+        resp.raise_for_status()
+        return resp.text  # 原始 JSON，由 LLM 自行理解并生成自然语言回答
 ```
 
 每个扩展点只需实现 1-2 个方法，详见 [扩展点契约速查](#扩展点契约速查)。

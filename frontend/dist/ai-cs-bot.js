@@ -549,6 +549,7 @@ class AiCsBot extends HTMLElement {
 
   connectedCallback() {
     this._sync();
+    if (this._waitingForHuman) this._startPolling();
     if (this._wired) return;
     this._wired = true;
 
@@ -586,6 +587,66 @@ class AiCsBot extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener('resize', this._onResize);
+    clearTimeout(this._pollTimer);
+    this._sendController?.abort();
+  }
+
+  /** Host supplies a short-lived visitor token, never an admin/platform key. */
+  async _requestHeaders() {
+    const token = this.tokenProvider ? await this.tokenProvider() : this.accessToken;
+    return { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  }
+
+  get threadId() { return this._threadId; }
+
+  resetSession() {
+    this._sendController?.abort();
+    clearTimeout(this._pollTimer);
+    this._sessionVersion = (this._sessionVersion || 0) + 1;
+    this._waitingForHuman = false;
+    this._threadId = null;
+    this._deliveryCursor = 0;
+    this._busy = false;
+    this._form.querySelector('button').disabled = false;
+    this._msgs.replaceChildren();
+  }
+
+  async pollMessages() {
+    if (!this._threadId) return;
+    const threadId = this._threadId;
+    const endpoint = new URL(this.getAttribute('endpoint'), document.baseURI);
+    endpoint.pathname = endpoint.pathname.replace(/\/chat\/?$/, `/threads/${encodeURIComponent(threadId)}/messages`);
+    endpoint.search = `after=${this._deliveryCursor || 0}`;
+    const response = await fetch(endpoint, { headers: await this._requestHeaders() });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (threadId !== this._threadId) return;
+    for (const message of data.messages) {
+      this._bubble('bot', message.content);
+      this.dispatchEvent(new CustomEvent('cs-message', { detail: message, bubbles: true, composed: true }));
+    }
+    this._deliveryCursor = data.cursor;
+    return data;
+  }
+
+  _startPolling() {
+    this._waitingForHuman = true;
+    clearTimeout(this._pollTimer);
+    const tick = async () => {
+      if (!this.isConnected || !this._threadId) return;
+      try {
+        const data = await this.pollMessages();
+        if (!data || (data.status === 'active' && data.messages.length < 100)) {
+          this._waitingForHuman = false;
+          return;
+        }
+      } catch (error) {
+        this.dispatchEvent(new CustomEvent('cs-poll-error', { detail: { message: error.message }, bubbles: true, composed: true }));
+        if (/HTTP (401|404)/.test(error.message)) return;
+      }
+      this._pollTimer = setTimeout(tick, 2000);
+    };
+    this._pollTimer = setTimeout(tick, 1000);
   }
 
   /**
@@ -822,12 +883,13 @@ class AiCsBot extends HTMLElement {
   }
 
   /** 发送一轮对话。返回事件数组（便于测试/调试）。 */
-  async send(text) {
+  async send(text, options = {}) {
     text = (text || '').trim();
     if (!text || this._busy) return [];
     // 宿主直接调 send() 时也把对话展开，否则回答会进到看不见的面板里
     if (this.hasAttribute('launcher')) this.openChat();
     this._busy = true;
+    const sessionVersion = this._sessionVersion || 0;
     this._form.querySelector('button').disabled = true;
     this._input.value = '';
     this._bubble('user', text);
@@ -846,12 +908,20 @@ class AiCsBot extends HTMLElement {
     const seen = [];
     let handedOff = false;
     let failed = false;
+    let completed = false;
 
     try {
+      this._sendController = new AbortController();
+      const threadId = this._threadId;
+      const headers = await this._requestHeaders();
+      if (sessionVersion !== (this._sessionVersion || 0)) return [];
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, thread_id: this._threadId }),
+        headers,
+        signal: this._sendController.signal,
+        body: JSON.stringify({ message: text, thread_id: threadId,
+          ...(options.skill ? { skill: options.skill } : {}),
+          ...(options.function ? { function: options.function, arguments: options.arguments || {} } : {}) }),
       });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
 
@@ -868,14 +938,18 @@ class AiCsBot extends HTMLElement {
           buf = buf.slice(m.index + m[0].length);
           const ev = parseFrame(raw);
           if (!ev) continue;
+          if (sessionVersion !== (this._sessionVersion || 0)) return [];
           seen.push(ev);
           this._apply(ev, botEl);
           if (ev.event === 'handoff') handedOff = true;
+          if (ev.event === 'done') completed = true;
         }
       }
+      if (!completed) throw new Error('响应流未完整结束，请核实结果后重试');
       botEl.classList.remove('cursor');
       if (!botEl.textContent) botEl.remove();
     } catch (err) {
+      if (sessionVersion !== (this._sessionVersion || 0)) return [];
       failed = true;
       botEl.classList.remove('cursor');
       if (!botEl.textContent) botEl.remove();
@@ -883,9 +957,12 @@ class AiCsBot extends HTMLElement {
       // 连不上也是「出错」，得看得见 —— 之前这条路径直接掉进 finally 被 idle 抹掉了
       this._robot.setState('sorry');
     } finally {
-      this._busy = false;
-      this._form.querySelector('button').disabled = false;
-      if (!failed) this._settleToIdle();
+      if (sessionVersion === (this._sessionVersion || 0)) {
+        this._busy = false;
+        this._form.querySelector('button').disabled = false;
+        if (!failed) this._settleToIdle();
+        if (handedOff) this._startPolling();
+      }
     }
     return seen;
   }
@@ -905,6 +982,7 @@ class AiCsBot extends HTMLElement {
   }
 
   _apply(ev, botEl) {
+    this.dispatchEvent(new CustomEvent('cs-event', { detail: ev, bubbles: true, composed: true }));
     const d = ev.data || {};
     if (d.thread_id) this._threadId = d.thread_id;   // 任意一帧都能拿到，无需 ack 帧
     switch (ev.event) {
@@ -943,10 +1021,17 @@ class AiCsBot extends HTMLElement {
         if (Array.isArray(d.citations) && d.citations.length) {
           const meta = document.createElement('div');
           meta.className = 'meta';
-          const items = d.citations
-            .map((c) => `<li>${c.source || ''} · ${c.doc_id || ''}（score ${Number(c.score).toFixed(3)}）</li>`)
-            .join('');
-          meta.innerHTML = `<details><summary>依据 ${d.citations.length} 条</summary><ul>${items}</ul></details>`;
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = `依据 ${d.citations.length} 条`;
+          const list = document.createElement('ul');
+          for (const citation of d.citations) {
+            const item = document.createElement('li');
+            item.textContent = `${citation.source || ''} · ${citation.doc_id || ''}`;
+            list.appendChild(item);
+          }
+          details.append(summary, list);
+          meta.appendChild(details);
           botEl.appendChild(meta);
         }
         break;

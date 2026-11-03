@@ -5,6 +5,7 @@ description = "单租户 · 可替换可组装的可插拔智能客服框架"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "fastapi",
+    "httpx>=0.27,<1",
     "uvicorn[standard]",
     "langgraph",
     "langchain-core==1.6.10",
@@ -19,8 +20,23 @@ dependencies = [
     "openai==3.31.0",
     # 向量库客户端（Milvus）。只用服务器模式（Docker 里那台），不装 milvus-lite。
     "pymilvus==3.0.2",
+    "pypdf>=5,<7",
+    "python-docx>=1.1,<2",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cs_framework = ["admin_ui/*"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]

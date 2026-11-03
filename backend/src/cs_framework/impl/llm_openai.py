@@ -105,6 +105,23 @@ class OpenAIChatModel(BaseChatModel):
                       timeout=self.timeout_s, max_retries=self.max_retries,
                       default_headers=self.extra_headers or None)
 
+    def plan_tools(self, messages: list[dict], tools: list[dict]) -> list[dict]:
+        """Native tool selection; execution always remains in the framework gateway."""
+        import json
+        try:
+            response = self._client.chat.completions.create(
+                model=self.model, messages=messages, tools=tools, tool_choice="auto",
+                temperature=0, stream=False)
+            result = []
+            for call in response.choices[0].message.tool_calls or []:
+                arguments = json.loads(call.function.arguments)
+                if not isinstance(arguments, dict):
+                    raise ValueError("Tool arguments must be an object")
+                result.append({"name": call.function.name, "arguments": arguments})
+            return result
+        except Exception as exc:
+            raise self._wrap(exc) from exc
+
     @property
     def _llm_type(self) -> str:
         return "openai-compatible"

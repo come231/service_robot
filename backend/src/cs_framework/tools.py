@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .interfaces.types import SkillSpec, ToolCall, ToolResult
 
 # 这些参数只允许服务端提供，模型给的一律不可信（调研 :479 的延伸）
-RESERVED_ARGUMENTS = frozenset({"user_id", "tenant", "tenant_id", "thread_id", "identity"})
+RESERVED_ARGUMENTS = frozenset({"user_id", "tenant", "tenant_id", "thread_id", "identity", "operation_id", "__identity__"})
 
 
 class FunctionNotFound(KeyError):
@@ -35,6 +36,7 @@ class FunctionSpec:
     required: tuple[str, ...] = ()
     sensitive: bool = False
     handler: Callable[..., Any] | None = None
+    revision: str = "v1"
 
 
 def spec_from_tool(tool, *, sensitive: bool | None = None) -> FunctionSpec:
@@ -56,8 +58,8 @@ def spec_from_tool(tool, *, sensitive: bool | None = None) -> FunctionSpec:
         sensitive = bool(getattr(tool, "sensitive", False))
 
     def _handler(**kw):
-        kw.pop("__identity__", None)
-        return tool.invoke(kw)
+        identity = kw.pop("__identity__", {})
+        return tool.invoke(kw, config={"configurable": {"identity": identity}})
 
     return FunctionSpec(name=tool.name, description=tool.description, params=params,
                         required=tuple(required), sensitive=sensitive, handler=_handler)
@@ -87,6 +89,24 @@ class FunctionRegistry:
 
     def names(self) -> list[str]:
         return sorted(self._fns)
+
+    def schemas(self, names: tuple[str, ...]) -> list[dict]:
+        kinds = {str: "string", int: "integer", float: "number", bool: "boolean"}
+        result = []
+        for name in names:
+            spec = self.get(name)
+            result.append({"type": "function", "function": {
+                "name": name, "description": spec.description,
+                "parameters": {"type": "object", "properties": {
+                    k: {"type": kinds[t]} for k, t in spec.params.items() if k not in RESERVED_ARGUMENTS},
+                    "required": [k for k in spec.required if k not in RESERVED_ARGUMENTS],
+                    "additionalProperties": False}}})
+        return result
+
+    def fingerprint(self, name: str) -> str:
+        spec = self.get(name)
+        description = {"schema": self.schemas((name,)), "sensitive": spec.sensitive, "revision": spec.revision}
+        return hashlib.sha256(json.dumps(description, sort_keys=True).encode()).hexdigest()
 
     def describe(self) -> list[dict]:
         return [
@@ -124,7 +144,7 @@ class SkillRegistry:
     def match(self, query: str) -> SkillSpec | None:
         """按触发条件粗匹配。一期是关键词级，二期可换成模型路由。"""
         for s in self._skills.values():
-            if any(t and t in query for t in s.triggers):
+            if any(t and t.casefold() in query.casefold() for t in s.triggers):
                 return s
         return None
 
@@ -152,7 +172,7 @@ class LocalToolGateway:
         self.security_events: list[SecurityEvent] = []
 
     def invoke(self, name: str, arguments: dict, *, identity: dict | None = None,
-               confirmed: bool = False) -> ToolResult:
+               confirmed: bool = False, validate_only: bool = False) -> ToolResult:
         identity = dict(identity or {})
         try:
             spec = self.functions.get(name)
@@ -184,9 +204,12 @@ class LocalToolGateway:
                               error=f"缺少必填参数 {missing}")
         for k, v in args.items():
             want = spec.params[k]
-            if not isinstance(v, want):
+            if not (type(v) is want or (want is float and type(v) is int)):
                 return ToolResult(call=ToolCall(name, args), ok=False,
                                   error=f"参数 {k} 类型应为 {want.__name__}，实际 {type(v).__name__}")
+
+        if validate_only:
+            return ToolResult(call=ToolCall(name, args), ok=True)
 
         # ④ 敏感操作需人工确认
         if spec.sensitive and not confirmed:

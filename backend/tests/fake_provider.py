@@ -42,6 +42,7 @@ class FakeProvider:
         self.reject_empty = reject_empty
         self.reverse_embed_order = reverse_embed_order
         self.requests: list[dict] = []
+        self.tool_calls: list[dict] | None = None
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -142,6 +143,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _chat(self, body: dict) -> None:
         model = body.get("model") or "fake-model"
         if not body.get("stream"):
+            if body.get("tools") and self.provider.tool_calls is not None:
+                self._json({"id": "plan-1", "object": "chat.completion", "created": 0, "model": model,
+                            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                                "role": "assistant", "content": None, "tool_calls": self.provider.tool_calls}}]})
+                return
             self._json({
                 "id": "cmpl-1", "object": "chat.completion", "created": 0, "model": model,
                 "choices": [{"index": 0, "finish_reason": "stop",

@@ -4,6 +4,9 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.pytest-analysis-*/
+.runtime/
+*.egg-info/
 .mypy_cache/
 .ruff_cache/
 

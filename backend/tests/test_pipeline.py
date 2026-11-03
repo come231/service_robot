@@ -7,6 +7,7 @@ from qdrant_client import QdrantClient
 
 from cs_framework.interfaces.types import Answer, Refusal
 from cs_framework.pipeline import PipelineConfig, RagPipeline
+from cs_framework.retrieval import RetrievalPolicy
 from tests.conftest import FIXTURE
 
 
@@ -93,3 +94,42 @@ def test_low_score_threshold_can_be_configured(registry, client):
     p.min_score = 1e9
     out = p.answer("营业时间")
     assert isinstance(out, Refusal) and out.reason == "low_score"
+
+
+def test_retrieval_policy_rewrites_filters_and_limits_results(registry, client):
+    seen = []
+    policy = RetrievalPolicy(
+        query_rewriter=lambda query, history: seen.append((query, history)) or "营业时间",
+        hit_filter=lambda hit: hit.document.metadata.get("source") == "faq.md",
+        postprocessor=lambda query, hits: reversed(hits),
+        max_results=1,
+    )
+    p = RagPipeline(registry, PipelineConfig(), client=client, retrieval_policy=policy)
+    p.index([str(FIXTURE)])
+    history = [["user", "上一个问题"]]
+    hits = p.retrieve("它什么时候开门", history=history)
+    assert seen == [("它什么时候开门", history)]
+    assert len(hits) == 1 and hits[0].rank == 0
+    assert hits[0].document.metadata["source"] == "faq.md"
+
+
+def test_retrieval_policy_rejects_empty_rewrite(registry, client):
+    policy = RetrievalPolicy(query_rewriter=lambda query, history: "  ")
+    p = RagPipeline(registry, PipelineConfig(), client=client, retrieval_policy=policy)
+    with pytest.raises(ValueError, match="empty query"):
+        p.retrieve("问题")
+
+
+def test_runtime_reconfiguration_rebuilds_with_selected_splitter(registry, client):
+    p = RagPipeline(registry, PipelineConfig(), client=client)
+    report = p.reconfigure_and_index([str(FIXTURE)], splitter="sentence",
+        chunk_size=120, chunk_overlap=10, retriever="hybrid",
+        retriever_mode="hybrid", top_k=8, reranker="dedup", rerank_k=3,
+        min_score=None)
+    assert report.chunks >= 1
+    assert p.runtime_settings() == {
+        "splitter": "sentence", "chunk_size": 120, "chunk_overlap": 10,
+        "retriever": "hybrid", "retriever_mode": "hybrid", "top_k": 8,
+        "reranker": "dedup", "rerank_k": 3, "min_score": None,
+    }
+    assert p.retrieve("营业时间")

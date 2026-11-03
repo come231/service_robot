@@ -59,6 +59,7 @@ from langchain_core.outputs import (
     GenerationChunk,
 )
 from langchain_core.retrievers import BaseRetriever
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langchain_text_splitters import RecursiveCharacterTextSplitter, TextSplitter
 
