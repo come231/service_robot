@@ -14,7 +14,7 @@
 
 ## 业务流程
 
-thread_id → 查询近期历史 → 追加用户消息 → 图执行并据历史判重复 → 追加助手／人工结果 → 更新会话元信息 → 管理查询。
+thread_id → 查询近期历史 → 追加用户消息 → 图据历史判重复并将允许角色历史交给生成 → 追加助手／人工结果 → 更新会话元信息 → 管理查询。
 
 ## 难度与亮点
 
@@ -22,11 +22,11 @@ thread_id → 查询近期历史 → 追加用户消息 → 图执行并据历�
 
 ## 关联功能
 
-服务 [F10 对话](./F10-sse-chat.md)、[F12 人工](./F12-human-handoff.md)、[F16 管理](./F16-admin-diagnostics.md)。与 [F08 prompt](./F08-rag-answer-citations.md) 目前尚未贯通历史输入。
+服务 [F10 对话](./F10-sse-chat.md)、[F12 人工](./F12-human-handoff.md)、[F16 管理](./F16-admin-diagnostics.md)。经 [F23](./F23-dialogue-context.md) 已贯通历史生成输入。
 
 ## 当前边界与完善方向
 
-当前没有用户归属与项目隔离；历史未注入生成 prompt。SqliteMemory 的 maxlen 尚未实际裁剪，meta 参数未持久化；列表支持消息内容搜索而 session_count 只搜 ID，分页总数可能不一致。删消息不清 LangGraph checkpoint。下一步统一删除、补分页口径和数据库迁移，再考虑生产存储。
+当前没有用户归属与项目隔离；生成侧使用有预算的近期历史，不等于实现长期记忆或检索改写。SqliteMemory 的 maxlen 尚未实际裁剪，meta 参数未持久化；列表支持消息内容搜索而 session_count 只搜 ID，分页总数可能不一致。删消息不清 LangGraph checkpoint。下一步统一删除、补分页口径和数据库迁移，再考虑生产存储。
 
 ## 接口与数据表
 

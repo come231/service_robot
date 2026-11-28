@@ -19,7 +19,6 @@ from sse_starlette.sse import EventSourceResponse
 from ..graph import build_graph, make_checkpointer
 from ..pipeline import PipelineConfig, RagPipeline
 from ..profiles import build_registry, build_stack
-from ..prompts import PromptLoader
 from ..tools import FunctionRegistry, LocalToolGateway, SkillRegistry
 from . import admin, events
 
@@ -121,11 +120,7 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
     app.state.gateway = gateway
     app.state.stack = stack
     app.state.model_config = stack.model_config if stack else None
-    app.state.prompt_loader = PromptLoader()
-    try:
-        app.state.prompt_loader.load()
-    except Exception:
-        logger.warning("提示词配置加载失败，使用内置默认值", exc_info=True)
+    app.state.prompt_loader = pipeline.prompt_loader
 
     # ── 挂载管理端路由 ────────────────────────────────────────────────
     app.include_router(admin.router)
@@ -253,11 +248,15 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
                 return
 
             if phase == "generate":
-                from ..compat.lc import HumanMessage
+                from ..compat.lc import AIMessage, HumanMessage, SystemMessage
+
+                message_types = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
+                messages = [message_types[m["role"]](content=m["content"])
+                            for m in result["messages"]]
 
                 full: list[str] = []
                 try:
-                    for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
+                    for chunk in pipeline.llm.stream(messages):
                         piece = chunk.content if isinstance(chunk.content, str) else ""
                         if piece:
                             full.append(piece)

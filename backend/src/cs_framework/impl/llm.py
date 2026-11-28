@@ -63,8 +63,11 @@ class TemplateChatModel(BaseChatModel):
 
     def _compose(self, messages) -> str:
         text = ""
-        for m in messages:
-            text += getattr(m, "content", "") if isinstance(getattr(m, "content", ""), str) else ""
+        # 只抽取本轮用户消息的知识块；历史中同名标签不能冒充检索证据。
+        for m in reversed(list(messages)):
+            if getattr(m, "type", "") == "human":
+                text = m.content if isinstance(m.content, str) else ""
+                break
         block = _CONTEXT_RE.search(text)
         if not block:
             return self.prefix + "（未提供上下文）"

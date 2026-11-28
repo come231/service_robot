@@ -56,14 +56,14 @@ class PromptLoader:
         return self._data.get("refusal_messages", {})
 
     def format_system(self) -> str:
-        return self._templates.get("system", "")
+        return self._templates.get("system", "你是一个客服助手。只依据本轮 <context> 内的资料作答。")
 
     def format_user(self, *, context: str, question: str) -> str:
-        template = self._templates.get("user", "{context}\n\n{question}")
+        template = self._templates.get("user", "<context>\n{context}\n</context>\n<question>{question}</question>")
         return template.format(context=context, question=question)
 
     def format_system_with_skill(self, *, skill_name: str, skill_prompt: str) -> str:
-        template = self._templates.get("system_with_skill", self._templates.get("system", ""))
+        template = self._templates.get("system_with_skill", self.format_system())
         if "{skill_name}" in template:
             return template.format(skill_name=skill_name, skill_prompt=skill_prompt)
         # fallback：老模板没有 skill 占位符，直接追加

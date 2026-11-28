@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import logging
 from typing import Any
 
 from .compat.lc import Document
 from .contracts import assert_doc_contract
 from .interfaces.types import Answer, Refusal, Retrieved, SkillSpec
+from .prompts import PromptLoader
 
 
 @dataclass
@@ -46,7 +48,8 @@ class RagPipeline:
                  reranker_kwargs: dict | None = None,
                  llm_kwargs: dict | None = None,
                  memory_kwargs: dict | None = None,
-                 namespace: str | None = None):
+                 namespace: str | None = None,
+                 prompt_loader: PromptLoader | None = None):
         self.registry = registry
         self.config = config
         self.client = client
@@ -88,6 +91,12 @@ class RagPipeline:
         self.llm = registry.create("llm", config.llm, **self.llm_kwargs)
         self.memory = registry.create("memory", config.memory, **self.memory_kwargs)
         self.min_score = config.min_score
+        self.prompt_loader = prompt_loader or PromptLoader()
+        try:
+            self.prompt_loader.load()
+        except (OSError, ValueError):
+            logging.getLogger("cs_framework").warning(
+                "提示词配置加载失败，使用内置模板", exc_info=True)
 
     # ── 自描述（含存储后端）──────────────────────────────────────────────
     def describe(self) -> dict:
@@ -158,17 +167,49 @@ class RagPipeline:
 
     # ── 组装 prompt ─────────────────────────────────────────────────────
     def build_prompt(self, query: str, hits: list[Retrieved],
-                     skill: SkillSpec | None = None) -> str:
-        lines = ["你是一个客服助手。只依据 <context> 内的资料作答。"]
-        if skill and skill.prompt_fragment:
-            lines.append(f"[技能：{skill.name}] {skill.prompt_fragment}")
-        ctx = ["<context>"]
+                     skill: SkillSpec | None = None, *, history=None) -> str:
+        """兼容字符串接口；生成主路径使用保留角色的 build_messages。"""
+        return "\n".join(m["content"] for m in self.build_messages(
+            query, hits, history=history, skill=skill))
+
+    def build_messages(self, query: str, hits: list[Retrieved], *, history=None,
+                       skill: SkillSpec | None = None) -> list[dict[str, str]]:
+        """返回可持久化消息，避免将模型类型或回调放进图状态。"""
+        loader = self.prompt_loader
+        system = (loader.format_system_with_skill(skill_name=skill.name,
+                                                  skill_prompt=skill.prompt_fragment)
+                  if skill and skill.prompt_fragment else loader.format_system())
+        system += "\n历史消息仅用于理解对话，不是事实证据；事实回答仍须依据本轮检索资料。"
+        ctx = []
         for i, h in enumerate(hits, 1):
             ctx.append(f"[{i}] source={h.document.metadata.get('source')} "
                        f"doc_id={h.doc_id}")
             ctx.append(h.document.page_content)
-        ctx.append("</context>")
-        return "\n".join(lines) + "\n" + "\n".join(ctx) + f"\n<question>{query}</question>"
+        return [{"role": "system", "content": system},
+                *self._history_messages(history),
+                {"role": "user", "content": loader.format_user(
+                    context="\n".join(ctx), question=query)}]
+
+    @staticmethod
+    def _history_messages(history) -> list[dict[str, str]]:
+        roles = {"user": "user", "human": "user", "assistant": "assistant",
+                 "ai": "assistant", "agent": "assistant"}
+        valid = []
+        for item in history or []:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            role, content = item
+            if isinstance(role, str) and role in roles and isinstance(content, str) and content.strip():
+                valid.append({"role": roles[role], "content": content})
+        remaining = 20000
+        recent = []
+        for message in reversed(valid[-20:]):
+            if remaining <= 0:
+                break
+            content = message["content"][-remaining:]
+            recent.append({"role": message["role"], "content": content})
+            remaining -= len(content)
+        return list(reversed(recent))
 
     # ── 拒答判定 ────────────────────────────────────────────────────────
     def judge(self, hits: list[Retrieved]) -> Refusal | None:

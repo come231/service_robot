@@ -8,7 +8,7 @@
 
 ## 实现方式与技术
 
-`RagPipeline.build_prompt()` 将来源、doc_id 和分块正文组成 `<context>`，附用户问题；可追加显式传入的 SkillSpec.prompt_fragment。图的 prepare 节点准备 prompt 与 citations，API 负责真实生成，结束帧携带引用。
+`RagPipeline.build_messages()` 将来源、doc_id 和分块正文交给配置的用户模板，附当前问题；系统模板与近期历史保持独立角色。`build_prompt()` 保留字符串兼容接口，可追加显式传入的 SkillSpec.prompt_fragment。图的 prepare 节点准备可序列化消息与 citations，API负责真实生成，结束帧携带引用。
 
 Document 元数据要求 doc_id、source、chunk_index；检索候选转换为可序列化 dict，避免把框架对象直接塞入图状态。前端在 done 后显示来源、文档 ID 和分数。
 
@@ -26,7 +26,7 @@ Document 元数据要求 doc_id、source、chunk_index；检索候选转换为�
 
 ## 当前边界与完善方向
 
-citations 当前取自检索命中列表，未对应每条结论，也未验证模型实际使用这些证据。历史未进入生成 prompt，不能称完整多轮理解。前端引用来源用 innerHTML 拼接，应改安全文本节点或转义，不能直接展示不可信来源。未来加入证据片段、政策版本与访问授权。
+citations 当前取自检索命中列表，未对应每条结论，也未验证模型实际使用这些证据。[F23](./F23-dialogue-context.md) 已把近期历史接入生成，但检索仍只使用当前问题，不能据此声称完整指代理解。前端引用来源用 innerHTML 拼接，应改安全文本节点或转义，不能直接展示不可信来源。未来加入证据片段、政策版本与访问授权。
 
 ## 接口与数据表
 

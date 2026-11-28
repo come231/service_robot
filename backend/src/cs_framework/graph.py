@@ -34,6 +34,7 @@ class ChatState(TypedDict, total=False):
     refusal_detail: str
     refusal_top_score: float | None
     prompt: str
+    messages: list[dict[str, str]]
     citations: list[dict]
     handoff: dict[str, Any]
     history: list[list[str]]
@@ -89,8 +90,10 @@ def build_graph(pipeline, *, checkpointer=None):
     def node_prepare(state: ChatState) -> ChatState:
         hits = [Retrieved(document=_dict_to_doc(h), score=h["score"],
                           retriever=h["retriever"]) for h in state.get("hits", [])]
+        messages = pipeline.build_messages(state["query"], hits, history=state.get("history"))
         return {"phase": "generate",
-                "prompt": pipeline.build_prompt(state["query"], hits),
+                "prompt": "\n".join(m["content"] for m in messages),
+                "messages": messages,
                 "citations": state.get("hits", [])}
 
     def route(state: ChatState) -> str:

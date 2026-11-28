@@ -1,6 +1,6 @@
 # F15 业务能力包与提示词模板
 
-> 状态：两个模块已实现；默认聊天未贯通自动匹配与配置模板。难度：3/5。核对日期：2026-11-28；源码核对。
+> 状态：配置模板经F23已接入生成；自动能力匹配仍未贯通。难度：3/5。核对日期：2026-11-28。
 
 ## 功能作用
 
@@ -10,11 +10,11 @@
 
 SkillSpec 保存 functions、prompt_fragment、triggers；SkillRegistry.register 验证所引用的工具已存在，match 使用关键词选择能力包。`RagPipeline.build_prompt(skill=...)` 支持调用方显式追加片段。
 
-另一侧 PromptLoader 读取 prompts.toml，合并 default 与 profile，提供系统、用户、能力包模板和拒答话术。`CS_PROMPT_PROFILE` 选择 profile；应用将 loader 保存到 app.state。
+另一侧 PromptLoader 读取 prompts.toml，合并 default 与 profile，提供系统、用户、能力包模板和拒答话术。`CS_PROMPT_PROFILE` 选择 profile；管线加载loader，应用state引用同一实例，生成实际使用系统／用户模板。
 
 ## 业务流程
 
-模块调用：先注册工具 → 注册 SkillSpec → match → 调用方将选中包传入 prompt 构建。模板调用：读取 TOML → 选 profile → 默认项回退 → 格式化系统／用户消息。这两条流程目前没有在默认 chat 内串接。
+能力包模块调用：注册工具 → 注册 SkillSpec → match → 调用方显式传入选中包。模板主链路：读取 TOML → 选 profile → 默认项回退 → 结合近期历史和检索资料构造系统／用户消息 → chat生成。自动能力包选择仍未在默认chat内串接。
 
 ## 难度与亮点
 
@@ -26,7 +26,7 @@ SkillSpec 保存 functions、prompt_fragment、triggers；SkillRegistry.register
 
 ## 当前边界与完善方向
 
-启动只创建空 SkillRegistry，未见默认业务包注册或聊天 match 调用。prepare 不传 skill，RAG prompt 仍硬编码；加载模板不等于影响作答。未知 profile 会回退默认；无热更新与提示词版本管理。本功能的业务 SkillSpec 与本次新增的编码 Agent `SKILL.md` 是两种不同用途。
+启动只创建空 SkillRegistry，未见默认业务包注册或聊天 match 调用，prepare仍不自动选择skill。系统／用户模板已经影响作答，但配置拒答话术尚未接入拒答帧。未知 profile 会回退默认；无热更新与提示词版本管理。本功能的业务 SkillSpec 与编码 Agent `SKILL.md` 是两种不同用途。
 
 ## 接口与数据表
 
@@ -35,4 +35,4 @@ SkillSpec 保存 functions、prompt_fragment、triggers；SkillRegistry.register
 ## 源码与验证入口
 
 - [能力包注册](../../backend/src/cs_framework/tools.py)、[模板加载](../../backend/src/cs_framework/prompts.py)、[模板配置](../../backend/config/prompts.toml)、[prompt 使用点](../../backend/src/cs_framework/pipeline.py)。
-- [能力包测试](../../backend/tests/test_gateway.py) 覆盖引用校验与声明组合；当前测试目录未见 PromptLoader 专项测试。
+- [能力包测试](../../backend/tests/test_gateway.py) 覆盖引用校验与声明组合；[F23专项测试](../../backend/tests/test_dialogue_context.py) 覆盖配置模板主链路与环境profile。
