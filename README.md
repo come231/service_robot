@@ -1,15 +1,36 @@
 # 智能客服框架（单租户 · 可替换可组装）
 
-决策与选型见 `智能客服框架-需求与选型-v3.md`（当前有效版本）。
-模型接入（OpenAI 兼容协议）见 `智能客服框架-模型接入说明.md`。
-调研与可行性依据见 `智能客服核心技术调研报告.md`、`智能客服通用框架可行性分析.md`。
+原客服阶段决策与选型见 [需求与选型 v3](./docs/reference/智能客服框架-需求与选型-v3.md)。
+模型接入（OpenAI 兼容协议）见 [模型接入说明](./docs/reference/智能客服框架-模型接入说明.md)。
+调研与可行性依据见 [核心技术调研](./docs/reference/智能客服核心技术调研报告.md)、[原框架可行性分析](./docs/reference/智能客服通用框架可行性分析.md)。
+
+## 文档与功能导航
+
+| 位置 | 作用 |
+|---|---|
+| [docs/README.md](./docs/README.md) | 文档总入口，区分当前功能、未来方案与参考记录 |
+| [docs/功能分析总览.md](./docs/功能分析总览.md) | 当前 22 项功能的状态、难度、亮点缩影和组合业务流程；每项链接详情 |
+| [docs/func/](./docs/func/) | 一项功能一篇说明，包含作用、实现技术、流程、关联、边界与源码证据 |
+| [docs/reference/](./docs/reference/) | 原根目录的需求、选型、调研、模型接入及 V1 进度；历史结论需对照当前源码 |
+| docs/ 根目录三份通用助手方案 | 通用架构、实施路线、多项目接入与自定义 2D／3D 形象的目标设计，入口见 docs/README |
+| [AGENT.md](./AGENT.md) | 项目 Agent 规则与技能统一入口；AGENTS.md 提供自动发现引用 |
+| [skills/feature-docs/](./skills/feature-docs/SKILL.md) | 功能开发／变更后同步详情、总览缩影和导航的项目技能 |
+| [docs/开发规范.md](./docs/开发规范.md) | 业务梳理、数据库／接口先设计留存、SQL归属、目录命名、SDD与TDD规范 |
+| [scripts/](./scripts/) 与 [提交前检查](./docs/提交前检查.md) | Python测试、构建与从产物启动验收；结果位于被忽略的.quality/ |
+| [skills/precommit-quality/](./skills/precommit-quality/SKILL.md) | 每次提交前三步全部成功才放行的技能；可选.githooks钩子未自动安装 |
+| [skillpack/](./skillpack/README.md) | 可安装的10项中文开发技能、选装安装器与命令速查；独立于本项目业务 |
+
+功能说明于 2026-11-28 按当前工作区核对；最新质量门禁结果见 `.quality/precommit-report.json`（运行后生成）。下文原有实测数字保留为历史记录，不代表最新门禁放行。当前接线与缺口优先查功能总览，未来能力按方案中的“未实施”状态阅读。
+
+提交前执行 `.venv/Scripts/python.exe -X utf8 scripts/precommit_check.py`；真正提交前加 `--require-staged`。测试、构建、启动验收依次全部成功才允许提交；任何失败或跳过均阻断，不自动提交代码。
 
 ```
 backend/    Python 3.12 · FastAPI · LangGraph · Milvus / Qdrant · 采用 LangChain 公共接口
             config/models.toml  生成与向量两层各选一家供应商（OpenAI 兼容协议）
             .env                真 key 放这里（已 gitignore）
 frontend/   原生 Web Component（零构建）· model-viewer 3D 层
-docs 与决策 见根目录各 .md
+docs/       当前功能说明、通用助手方案与原客服参考记录
+skills/     项目内复用流程，统一由 AGENT.md 登记
 ```
 
 ## 跑起来

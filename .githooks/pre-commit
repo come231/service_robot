@@ -1,0 +1,12 @@
+#!/bin/sh
+# Optional local hook. Install explicitly with git config core.hooksPath .githooks.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+if [ -x .venv/Scripts/python.exe ]; then
+  exec .venv/Scripts/python.exe -X utf8 scripts/precommit_check.py --require-staged
+elif [ -x .venv/bin/python ]; then
+  exec .venv/bin/python -X utf8 scripts/precommit_check.py --require-staged
+else
+  echo 'Missing project .venv Python; commit blocked.' >&2
+  exit 1
+fi

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "language": "zh-CN",
+  "skills": [
+    {
+      "name": "dev-workflow",
+      "display_name": "完整开发流程",
+      "description": "串联业务设计、测试实现、功能文档、质量门禁与授权交付",
+      "command": "$dev-workflow"
+    },
+    {
+      "name": "dev-spec",
+      "display_name": "业务梳理与规格设计",
+      "description": "开发前明确业务参与者、流程状态、权限边界及可验收规格",
+      "command": "$dev-spec"
+    },
+    {
+      "name": "dev-data-api",
+      "display_name": "数据库与接口设计",
+      "description": "先设计数据表、建表SQL、接口契约、迁移及异常恢复边界",
+      "command": "$dev-data-api"
+    },
+    {
+      "name": "dev-standards",
+      "display_name": "项目开发规范",
+      "description": "按实际项目完善目录命名、代码边界、测试分层与安全交付规则",
+      "command": "$dev-standards"
+    },
+    {
+      "name": "dev-tdd",
+      "display_name": "TDD测试驱动开发",
+      "description": "围绕公共行为逐切片执行失败测试、最小实现和绿色回归验证",
+      "command": "$dev-tdd"
+    },
+    {
+      "name": "dev-feature-docs",
+      "display_name": "功能说明与索引维护",
+      "description": "同步功能作用、技术流程、接口数据表、验证证据及总览导航",
+      "command": "$dev-feature-docs"
+    },
+    {
+      "name": "dev-quality-gate",
+      "display_name": "提交前三阶段门禁",
+      "description": "严格依次通过测试、构建和产物启动验收后才允许授权提交",
+      "command": "$dev-quality-gate"
+    },
+    {
+      "name": "dev-git",
+      "display_name": "Git管理与授权提交",
+      "description": "保护已有工作并管理分支暂存、质量验证、提交及远端授权边界",
+      "command": "$dev-git"
+    },
+    {
+      "name": "dev-security",
+      "display_name": "安全边界与权限测试",
+      "description": "核对身份、对象权限、文件输入、秘密和工具副作用安全边界",
+      "command": "$dev-security"
+    },
+    {
+      "name": "dev-handoff",
+      "display_name": "交付与接续说明",
+      "description": "留存功能状态、验证证据、配置迁移、发布回滚与下一步交接",
+      "command": "$dev-handoff"
+    }
+  ]
+}

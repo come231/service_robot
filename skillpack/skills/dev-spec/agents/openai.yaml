@@ -1,0 +1,4 @@
+interface:
+  display_name: "业务梳理与规格设计"
+  short_description: "开发前明确业务参与者、流程状态、权限边界及可验收规格"
+  default_prompt: "使用 $dev-spec 梳理业务并留存规格与验收。"

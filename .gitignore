@@ -6,16 +6,56 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.tox/
+.nox/
+.hypothesis/
+*.egg-info/
+.eggs/
+
+# Python 包构建结果（frontend/dist/ 当前保存交付源码，不能整体忽略）
+/build/
+/dist/
+/backend/build/
+/backend/dist/
 
 # 运行期产物
 *.sqlite3
 *.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db-journal
+*.db-wal
+*.db-shm
 *.log
+.quality/
+.worktrees/
+/artifacts/
+/release/
+
+# 测试、覆盖率及浏览器测试报告
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+junit.xml
 
 # 密钥：配置里只写「去哪个环境变量取 key」，真 key 放 .env，绝不入库
 .env
 .env.*
 !.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+# 私钥和本地凭据（公开证书及脱敏示例按需单独评审）
+*.key
+*.pem
+*.p12
+*.pfx
+/.aws/
 
 # 大体积素材：模型源文件与一次性参考图不进版本库（单文件 80MB+，Gitee 上传慢且留史难清）
 # 模型建议走 Git LFS 或发 Release 附件；要纳入时先讨论再加
@@ -26,9 +66,29 @@ frontend/dist/*.glb
 
 # 前端（未来 npm 包化时用得上）
 node_modules/
-dist/*.map
+*.js.map
+*.css.map
+.npm/
+.parcel-cache/
+.vite/
+.next/
+.nuxt/
 
 # 编辑器 / 系统
 .idea/
+.vscode/
+.vs/
 .DS_Store
 Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+*.tmp
+*.bak
+
+# Agent 的本机配置和会话缓存；保留项目指令与共享技能
+.claude/settings.local.json
+.claude/projects/
+.codex/*.local.json
+.codex/sessions/

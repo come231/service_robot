@@ -1,0 +1,4 @@
+interface:
+  display_name: "完整开发流程"
+  short_description: "串联业务设计、测试实现、功能文档、质量门禁与授权交付"
+  default_prompt: "使用 $dev-workflow 按完整规范开发这个功能。"
