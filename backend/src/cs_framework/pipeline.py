@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .compat.lc import Document
@@ -142,19 +143,32 @@ class RagPipeline:
     # ── 召回 ────────────────────────────────────────────────────────────
     def retrieve(self, query: str) -> list[Retrieved]:
         raw = self.retriever.invoke(query)
-        ranked = [Retrieved(document=d,
-                            score=float(d.metadata.pop("_score", 0.0)),
-                            retriever=str(d.metadata.pop("_retriever", "unknown")),
-                            rank=i)
-                  for i, d in enumerate(raw)]
-        compact = Document
-        docs = [r.document.page_content for r in ranked]
-        if not docs:
+        ranked = []
+        for i, document in enumerate(raw):
+            metadata = deepcopy(document.metadata)
+            score = float(metadata.pop("_score", 0.0))
+            retriever = str(metadata.pop("_retriever", "unknown"))
+            ranked.append(Retrieved(
+                document=Document(page_content=document.page_content, metadata=metadata),
+                score=score, retriever=retriever, rank=i))
+        if not ranked:
             return []
-        compressed = self.reranker.compress_documents([r.document for r in ranked], query)
-        kept = {(d.page_content, str(d.metadata.get("doc_id"))) for d in compressed}
-        return [r for r in ranked
-                if (r.document.page_content, str(r.document.metadata.get("doc_id"))) in kept]
+        originals = {}
+        for hit in ranked:
+            originals.setdefault((hit.doc_id, hit.document.page_content), hit)
+        # Compressors receive isolated documents; their ordering is authoritative,
+        # but their metadata cannot overwrite original evidence or recall scores.
+        compressed = self.reranker.compress_documents(
+            [Document(page_content=h.document.page_content, metadata=deepcopy(h.document.metadata))
+             for h in ranked], query)
+        out = []
+        seen = set()
+        for document in compressed:
+            key = (str(document.metadata.get("doc_id", "")), document.page_content)
+            if key in originals and key not in seen:
+                out.append(replace(originals[key], rank=len(out)))
+                seen.add(key)
+        return out
 
     # ── 组装 prompt ─────────────────────────────────────────────────────
     def build_prompt(self, query: str, hits: list[Retrieved],
@@ -181,10 +195,11 @@ class RagPipeline:
         """
         if not hits:
             return Refusal(reason="no_hit", detail="检索结果为空", top_score=None)
-        if self.min_score is not None and hits[0].score < self.min_score:
+        top_score = max(hit.score for hit in hits)
+        if self.min_score is not None and top_score < self.min_score:
             return Refusal(reason="low_score",
-                           detail=f"最高分 {hits[0].score:.4f} < {self.min_score}",
-                           top_score=hits[0].score)
+                           detail=f"最高分 {top_score:.4f} < {self.min_score}",
+                           top_score=top_score)
         return None
 
     def answer(self, query: str, *, skill: SkillSpec | None = None) -> Answer | Refusal:
