@@ -1,4 +1,22 @@
-# Gitee Go：PR四阶段与Push三阶段CI
+# GitHub Actions三阶段检查与Copilot审查
+
+## 当前GitHub入口（2026-12-03）
+
+[GitHub工作流](../.github/workflows/quality.yml)在PR创建、源提交更新、重新打开和ready_for_review，以及main/master/dev/codex/feat/**推送时运行；默认分支也可手动触发。按tests → build → service串行执行，任何失败或跳过都不能放行。检出PR源SHA，当前不是合并结果的集成测试。
+
+[测试服务](../ci/milvus-compose.yml)固定使用Milvus 2.6.25单容器，嵌入etcd并使用本地存储；[etcd配置](../ci/embed-etcd.yml)只读挂载，临时数据卷在结束后清理。默认只发布127.0.0.1:19530；本地复现可设置CI_MILVUS_PORT=19532并指定独立Compose项目名，避免影响已有服务。此模式覆盖Milvus集成行为，不验证外部MinIO/S3。
+
+PR #5运行46933199285已实际触发，但旧配置拉取minio/minio被拒绝，测试尚未执行。本地复现了相同报错；本次移除该镜像依赖，改用Milvus官方支持的embedded/local模式。修复后仍须推送并观察新一轮GitHub运行，不能把旧失败运行写成通过。
+
+失败时启动步骤打印容器状态和尾部日志，并保持原非零退出码；.quality中的JUnit、阶段状态、日志和ZIP通过artifact归档7天。清理仅操作当前临时执行器的Compose测试服务。
+
+Copilot通过GitHub仓库Rulesets独立触发：开启Automatically request Copilot code review和Review new pushes；自定义审查规范见[中文指引](../.github/copilot-instructions.md)。原生review评论保存在PR，不需要自建模型密钥；与三步CI并行触发，不保证最后执行，也没有自建high/critical阻断逻辑。将Tests / Build / Service设为合并必需检查，并按需要开启审查对话解决要求。实际权益、规则和合并限制由管理员配置。
+
+平台首次启用：确保工作流及ci/文件已提交到被检查分支、Actions被允许运行；创建PR并追加commit验证Checks，再配置必需检查。依赖尚未全量锁定；离线启动验收不代表生产模型质量或默认生产装配通过。
+
+官方模式依据：[Milvus单容器安装脚本](https://github.com/milvus-io/milvus/blob/v2.6.25/scripts/standalone_embed.sh)。下面保留原Gitee配置说明，仅供历史兼容，不用于GitHub启用。
+
+## 历史：Gitee Go配置
 
 > 更新：2026-12-02。使用Python／静态资源构建，不执行Maven。代码与本地验证不表示Gitee平台已启用、PR已触发或AI已真实审查。
 

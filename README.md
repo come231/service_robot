@@ -19,7 +19,7 @@
 | [scripts/](./scripts/) 与 [提交前检查](./docs/提交前检查.md) | Python测试、构建与从产物启动验收；结果位于被忽略的.quality/ |
 | [skills/precommit-quality/](./skills/precommit-quality/SKILL.md) | 每次提交前三步全部成功才放行的技能；可选.githooks钩子未自动安装 |
 | [skillpack/](./skillpack/README.md) | 可安装的10项中文开发技能、选装安装器与命令速查；独立于本项目业务 |
-| [.workflow/quality.yml](./.workflow/quality.yml) 与 [CI说明](./docs/CI配置说明.md) | PR源提交测试、构建、启动及AI审查评论；Push独立三步，主机与平台启用待完成 |
+| [.github/workflows/quality.yml](./.github/workflows/quality.yml) 与 [CI说明](./docs/CI配置说明.md) | GitHub PR／Push三步检查、隔离Milvus及证据归档；Copilot评论由平台规则独立触发 |
 
 功能说明于 2026-11-28 按当前工作区核对；最新质量门禁结果见 `.quality/precommit-report.json`（运行后生成）。下文原有实测数字保留为历史记录，不代表最新门禁放行。当前接线与缺口优先查功能总览，未来能力按方案中的“未实施”状态阅读。
 
