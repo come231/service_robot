@@ -11,12 +11,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
+
+from .admin_auth import configure_access, require_admin
 
 logger = logging.getLogger("cs_framework.admin")
 
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
 # ── 工具函数 ────────────────────────────────────────────────────────────
 
@@ -43,7 +45,7 @@ def _get_stack(app):
 
 
 @router.get("/dashboard")
-def dashboard(request: Any) -> dict:
+def dashboard(request: Request) -> dict:
     """总览仪表盘：会话数、转人工率、拒答率、知识库状态。"""
     mem = _get_memory(request.app)
     pipeline = request.app.state.pipeline
@@ -84,7 +86,7 @@ class SessionUpdate(BaseModel):
 
 @router.get("/sessions")
 def list_sessions(
-    request: Any,
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     search: str = Query(""),
@@ -102,7 +104,7 @@ def list_sessions(
 
 
 @router.get("/sessions/{thread_id}")
-def session_detail(request: Any, thread_id: str) -> dict:
+def session_detail(request: Request, thread_id: str) -> dict:
     """单会话详情（含消息列表）。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -115,7 +117,7 @@ def session_detail(request: Any, thread_id: str) -> dict:
 
 
 @router.delete("/sessions/{thread_id}")
-def delete_session(request: Any, thread_id: str) -> dict:
+def delete_session(request: Request, thread_id: str) -> dict:
     """删除会话及其消息。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -129,7 +131,7 @@ def delete_session(request: Any, thread_id: str) -> dict:
 
 
 @router.patch("/sessions/{thread_id}")
-def update_session(request: Any, thread_id: str, body: SessionUpdate) -> dict:
+def update_session(request: Request, thread_id: str, body: SessionUpdate) -> dict:
     """更新会话标题。"""
     mem = _get_memory(request.app)
     if mem is None:
@@ -146,7 +148,7 @@ def update_session(request: Any, thread_id: str, body: SessionUpdate) -> dict:
 
 
 @router.get("/models")
-def get_models(request: Any) -> dict:
+def get_models(request: Request) -> dict:
     """当前模型与向量库配置。"""
     cfg = request.app.state.model_config
     if cfg is None:
@@ -180,7 +182,7 @@ def get_models(request: Any) -> dict:
 
 
 @router.get("/rag")
-def get_rag_config(request: Any) -> dict:
+def get_rag_config(request: Request) -> dict:
     """当前 RAG 管线配置：切分、召回、重排、拒答阈值等。"""
     pipeline = request.app.state.pipeline
     reg = request.app.state.registry
@@ -216,13 +218,13 @@ class IndexRequest(BaseModel):
 
 
 @router.post("/knowledge/index")
-def reindex(request: Any, body: IndexRequest) -> dict:
+def reindex(request: Request, body: IndexRequest) -> dict:
     """重建知识库索引。"""
     pipeline = request.app.state.pipeline
     try:
         report = pipeline.index([body.path], recreate=body.recreate)
     except Exception as e:
-        raise HTTPException(500, f"索引失败：{e}") from e
+        raise HTTPException(500, "索引失败，请检查服务端知识库配置") from e
     return {
         "documents": report.documents,
         "chunks": report.chunks,
@@ -232,7 +234,7 @@ def reindex(request: Any, body: IndexRequest) -> dict:
 
 
 @router.get("/knowledge/stats")
-def knowledge_stats(request: Any) -> dict:
+def knowledge_stats(request: Request) -> dict:
     """知识库实况。"""
     pipeline = request.app.state.pipeline
     store = pipeline.store
@@ -252,7 +254,7 @@ def knowledge_stats(request: Any) -> dict:
 
 
 @router.get("/prompts")
-def get_prompts(request: Any) -> dict:
+def get_prompts(request: Request) -> dict:
     """当前提示词配置（只读）。"""
     try:
         from ..prompts import PromptLoader
@@ -261,7 +263,7 @@ def get_prompts(request: Any) -> dict:
         loader.load()
         return loader.describe()
     except Exception as e:
-        return {"error": f"提示词配置读取失败：{e}"}
+        return {"error": "提示词配置读取失败，请检查服务端配置"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -270,13 +272,13 @@ def get_prompts(request: Any) -> dict:
 
 
 @router.get("/functions")
-def list_functions(request: Any) -> list[dict]:
+def list_functions(request: Request) -> list[dict]:
     """已注册的 function calling 列表。"""
     return request.app.state.functions.describe()
 
 
 @router.get("/skills")
-def list_skills(request: Any) -> list[dict]:
+def list_skills(request: Request) -> list[dict]:
     """已注册的 skill 列表。"""
     return request.app.state.skills.describe()
 
@@ -287,11 +289,12 @@ def list_skills(request: Any) -> list[dict]:
 
 
 @router.get("/security-events")
-def list_security_events(request: Any) -> list[dict]:
+def list_security_events(request: Request) -> list[dict]:
     """最近的安全事件（身份伪造、非白名单调用等）。"""
     gw = request.app.state.gateway
     events_list = getattr(gw, "security_events", [])
     return [
-        {"kind": e.kind, "function": e.function, "detail": e.detail}
+        {"kind": e.kind, "function": e.function if e.function in gw.functions.names() else None,
+         "detail": "安全事件详情已隐藏"}
         for e in events_list[-50:]  # 最近 50 条
     ]
