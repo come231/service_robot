@@ -1,18 +1,18 @@
-# F27 PR四阶段持续集成与AI审查
+# F27 PR持续集成与Copilot审查
 
-> 状态：PR／Push配置与AI审查实现已补齐；平台启用、真实模型和评论联调待验证。难度：4/5。更新：2026-12-02。
+> 状态：GitHub PR #5已触发，旧MinIO镜像拉取失败已复现；修复配置经本地验证后仍需远程重跑。难度：4/5。更新：2026-12-03。
 
 ## 功能作用
 
-PR创建／更新时对源commit执行测试、构建、产物启动验收和AI审查，记录评论；Push独立保留三步。
+PR创建／更新和受支持分支Push对源commit执行测试、构建及产物启动验收。Copilot原生审查独立触发并记录PR评论，不作为第四个串行Actions阶段。
 
 ## 实现方式与技术
 
-前三阶段复用F21，以源SHA、代码指纹、运行ID和ZIP哈希约束。PR准备脚本验证内部来源，第四阶段在独立可信主机通过API取patch、调用兼容模型、校验问题位置并写PR评论，密钥不进入PR测试。
+三阶段复用F21，以源SHA、代码指纹、运行ID和ZIP哈希约束。GitHub托管执行器仅有contents:read；Milvus 2.6.25嵌入etcd并使用本地存储，避免拉取已不可用的外部MinIO镜像。Copilot通过平台规则和仓库中文指引审查，不向测试步骤注入模型密钥。
 
 ## 业务流程
 
-PR事件 → 源commit检出 → 严格测试 → ZIP构建 → HTTP/SSE验收 → AI审查 → 复核最新提交 → 记录评论。high/critical、失联或陈旧结果均不放行；平台启用和必需检查另需配置。
+PR事件 → 源commit检出 → 启动测试Milvus → 严格测试 → ZIP构建 → HTTP/SSE验收 → 归档证据与清理。Copilot通过独立平台事件发起审查，追加push需开启Review new pushes。必需CI检查和审查对话处理要求另由平台规则约束。
 
 ## 难度与亮点
 
@@ -24,8 +24,8 @@ PR事件 → 源commit检出 → 严格测试 → ZIP构建 → HTTP/SSE验收 �
 
 ## 关联与边界
 
-复用 [F21](./F21-precommit-quality.md)，不改变其本地提交规则；当前分支不自动合并F23～F26，其他分支需要合并CI配置后才能继承。本地验证不证明远程平台通过，依赖锁、制品上传与正式部署仍是后续工作。
+复用 [F21](./F21-precommit-quality.md)，不改变本地提交规则；其他功能分支需合入CI配置。GitHub已配置证据上传；依赖锁、生产部署、外部S3验证仍不在当前范围。Gitee自建模型审查代码保留兼容，不能把其high/critical阻断规则当作Copilot行为。
 
 ## 源码与验证入口
 
-[PR配置](../../.workflow/quality.yml)、[Push配置](../../.workflow/quality-push.yml)、[阶段适配](../../scripts/ci_stage.py)、[AI审查器](../../ci/ai_review.py)、[审查测试](../../scripts/tests/test_ai_review.py)、[源提交测试](../../scripts/tests/test_pr_checkout.py)、[启用说明](../CI配置说明.md)。
+[GitHub配置](../../.github/workflows/quality.yml)、[测试服务](../../ci/milvus-compose.yml)、[阶段适配](../../scripts/ci_stage.py)、[Copilot指引](../../.github/copilot-instructions.md)、[门禁测试](../../scripts/tests/test_ci_stage.py)、[启用说明](../CI配置说明.md)。

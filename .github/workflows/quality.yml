@@ -40,7 +40,15 @@ jobs:
       - name: Install declared dependencies
         run: python ci/install_dependencies.py
       - name: Start isolated test Milvus
-        run: docker compose -f ci/milvus-compose.yml up -d --wait --wait-timeout 180
+        run: |
+          if docker compose -f ci/milvus-compose.yml up -d --wait --wait-timeout 180; then
+            exit 0
+          else
+            result=$?
+            docker compose -f ci/milvus-compose.yml ps -a || true
+            docker compose -f ci/milvus-compose.yml logs --no-color --tail 100 || true
+            exit "$result"
+          fi
       - name: 1. Strict Python tests
         run: python scripts/ci_stage.py tests --run-id "$CI_RUN_ID" --commit "$SOURCE_SHA"
       - name: 2. Build application

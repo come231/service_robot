@@ -1,5 +1,13 @@
 # F27 Gitee三阶段CI设计
 
+## 2026-12-03 Milvus启动失败修复规格（实现前）
+
+PR #5的运行46933199285在拉取minio/minio时被拒绝，本地用同配置复现；Quay候选标签也未能通过公开manifest检查。因此不添加Docker凭据或跳过集成测试。
+
+CI改用官方支持的Milvus单容器模式：固定milvusdb/milvus:v2.6.25，嵌入etcd、本地存储，移除外部MinIO和etcd镜像。嵌入配置在ci/embed-etcd.yml，临时数据卷按Compose项目隔离。默认端口仍为127.0.0.1:19530，可通过CI_MILVUS_PORT覆盖以便无冲突复现。该模式只验证Milvus客户端读写，不再覆盖外部S3服务。
+
+验收：保留原镜像拉取失败证据，实际启动新Compose、执行新容器向量写入/召回/删除检查；最终严格测试→构建→产物启动全部通过才提交。无新增业务接口或数据库表，SQL仍无DDL。CI失败时额外打印容器状态和日志，保留原始非零退出码。
+
 ## GitHub迁移扩展规格（2026-12-02，编码前）
 
 使用GitHub托管Ubuntu执行器：pull_request创建、追加提交、重新打开与ready_for_review触发前三步；push保留三步。检出精确源SHA，Milvus通过固定版本Compose在每次临时机器启动，按原严格规则测试、构建、产物启动，始终上传诊断产物。
