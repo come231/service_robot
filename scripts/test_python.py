@@ -20,6 +20,7 @@ def run(root=ROOT, output=None):
     with tempfile.TemporaryDirectory(prefix="cs-tests-") as isolated:
         run_command([sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", "-p", "quality_pytest",
                      "-o", "addopts=", "-o", "xfail_strict=true",
+                     "--basetemp", str(Path(isolated) / "pytest"),
                      "-c", str(root / "backend/pyproject.toml"),
                      str(root / "backend/tests"), str(root / "scripts/tests"),
                      f"--junitxml={junit}"], cwd=isolated, env=env,
