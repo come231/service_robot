@@ -1,0 +1,75 @@
+version: '1.0'
+name: assistant-quality
+displayName: PR四阶段质量检查
+variables:
+  CI_WORKSPACE: /srv/assistant-ci
+triggers:
+  pr:
+    branches:
+      include:
+        - .*
+stages:
+  - stage:
+    name: tests
+    displayName: 一、运行严格测试
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: python_tests
+        displayName: 检出指定提交并执行测试
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          cd "${CI_WORKSPACE}"
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          checkout=".quality/ci-checkouts/${run_id}"
+          flock -w 600 /tmp/assistant-ci-checkout.lock python3.12 /opt/assistant-ci-tools/pr_checkout.py --cache "${CI_WORKSPACE}" --run-id "$run_id" --source "${GITEE_SOURCE_COMMIT}" --target "${GITEE_COMMIT}"
+          cd "$checkout"
+          python3.12 -m venv .venv
+          .venv/bin/python ci/install_dependencies.py
+          flock -w 600 /tmp/assistant-ci-tests.lock .venv/bin/python scripts/ci_stage.py tests --run-id "$run_id" --commit "${GITEE_SOURCE_COMMIT}"
+  - stage:
+    name: build
+    displayName: 二、构建应用产物
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: application_build
+        displayName: 校验并打包前后端
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          cd "${CI_WORKSPACE}/.quality/ci-checkouts/${run_id}"
+          .venv/bin/python scripts/ci_stage.py build --run-id "$run_id" --commit "${GITEE_SOURCE_COMMIT}"
+  - stage:
+    name: service
+    displayName: 三、启动产物并验收
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: service_smoke
+        displayName: HTTP与SSE业务冒烟
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          cd "${CI_WORKSPACE}/.quality/ci-checkouts/${run_id}"
+          .venv/bin/python scripts/ci_stage.py service --run-id "$run_id" --commit "${GITEE_SOURCE_COMMIT}"
+  - stage:
+    name: ai_review
+    displayName: 四、AI审查并记录PR评论
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: ai_commit_review
+        displayName: 可信审查器校验提交并写评论
+        hostGroupID: assistant-ci-review
+        script: |
+          set -eu
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          python3.12 /opt/assistant-ci-tools/ai_review.py --repo wsnkl/service_-robot --pull-id "${GITEE_PULL_ID}" --source "${GITEE_SOURCE_COMMIT}" --target "${GITEE_COMMIT}" --output "/srv/assistant-ai-reviews/${run_id}"

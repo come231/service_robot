@@ -37,7 +37,7 @@ def run(root=ROOT, output=None):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("Node.js is required for frontend syntax checks")
-    for base in (root / "backend", root / "scripts"):
+    for base in (root / "backend", root / "scripts", root / "ci"):
         for path in base.rglob("*.py"):
             if "__pycache__" not in path.parts:
                 compile(path.read_bytes(), str(path), "exec")

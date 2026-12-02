@@ -11,7 +11,7 @@ import logging
 import uuid
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
@@ -130,6 +130,7 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
         logger.warning("提示词配置加载失败，使用内置默认值", exc_info=True)
 
     # ── 挂载管理端路由 ────────────────────────────────────────────────
+    admin.configure_access(app)
     app.include_router(admin.router)
 
     def _models_snapshot() -> dict:
@@ -196,7 +197,7 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
     def list_skills() -> list[dict]:
         return skills.describe()
 
-    @app.post("/api/admin/index")
+    @app.post("/api/admin/index", dependencies=[Depends(admin.require_admin)])
     def do_index(req: IndexRequest) -> dict:
         report = pipeline.index([req.path], recreate=req.recreate)
         return {"documents": report.documents, "chunks": report.chunks,

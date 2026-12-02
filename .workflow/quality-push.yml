@@ -1,0 +1,65 @@
+version: '1.0'
+name: assistant-quality-push
+displayName: Push三阶段质量检查
+variables:
+  CI_WORKSPACE: /srv/assistant-ci
+triggers:
+  push:
+    branches:
+      prefix:
+        - codex/feat/
+      precise:
+        - dev
+stages:
+  - stage:
+    name: tests
+    displayName: 一、运行严格测试
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: python_tests
+        displayName: 检出指定提交并执行测试
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          cd "${CI_WORKSPACE}"
+          git fetch origin "${GITEE_COMMIT}"
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          checkout=".quality/ci-checkouts/${run_id}"
+          mkdir -p .quality/ci-checkouts
+          git worktree add --detach "$checkout" "${GITEE_COMMIT}"
+          cd "$checkout"
+          python3.12 -m venv .venv
+          .venv/bin/python ci/install_dependencies.py
+          flock -w 600 /tmp/assistant-ci-tests.lock .venv/bin/python scripts/ci_stage.py tests --run-id "$run_id" --commit "${GITEE_COMMIT}"
+  - stage:
+    name: build
+    displayName: 二、构建应用产物
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: application_build
+        displayName: 校验并打包前后端
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          cd "${CI_WORKSPACE}/.quality/ci-checkouts/${run_id}"
+          .venv/bin/python scripts/ci_stage.py build --run-id "$run_id" --commit "${GITEE_COMMIT}"
+  - stage:
+    name: service
+    displayName: 三、启动产物并验收
+    trigger: auto
+    strategy: fast
+    steps:
+      - step: shell@agent
+        name: service_smoke
+        displayName: HTTP与SSE业务冒烟
+        hostGroupID: assistant-ci
+        script: |
+          set -eu
+          run_id="${GITEE_PIPELINE_NAME}-${GITEE_PIPELINE_BUILD_NUMBER}"
+          cd "${CI_WORKSPACE}/.quality/ci-checkouts/${run_id}"
+          .venv/bin/python scripts/ci_stage.py service --run-id "$run_id" --commit "${GITEE_COMMIT}"

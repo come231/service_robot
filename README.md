@@ -9,7 +9,7 @@
 | 位置 | 作用 |
 |---|---|
 | [docs/README.md](./docs/README.md) | 文档总入口，区分当前功能、未来方案与参考记录 |
-| [docs/功能分析总览.md](./docs/功能分析总览.md) | 当前 23 项功能的状态、难度、亮点缩影和组合业务流程；每项链接详情 |
+| [docs/功能分析总览.md](./docs/功能分析总览.md) | 当前 25 项功能的状态、难度、亮点缩影和组合业务流程；每项链接详情 |
 | [docs/func/](./docs/func/) | 一项功能一篇说明，包含作用、实现技术、流程、关联、边界与源码证据 |
 | [docs/reference/](./docs/reference/) | 原根目录的需求、选型、调研、模型接入及 V1 进度；历史结论需对照当前源码 |
 | docs/ 根目录三份通用助手方案 | 通用架构、实施路线、多项目接入与自定义 2D／3D 形象的目标设计，入口见 docs/README |
@@ -19,6 +19,7 @@
 | [scripts/](./scripts/) 与 [提交前检查](./docs/提交前检查.md) | Python测试、构建与从产物启动验收；结果位于被忽略的.quality/ |
 | [skills/precommit-quality/](./skills/precommit-quality/SKILL.md) | 每次提交前三步全部成功才放行的技能；可选.githooks钩子未自动安装 |
 | [skillpack/](./skillpack/README.md) | 可安装的10项中文开发技能、选装安装器与命令速查；独立于本项目业务 |
+| [.workflow/quality.yml](./.workflow/quality.yml) 与 [CI说明](./docs/CI配置说明.md) | PR源提交测试、构建、启动及AI审查评论；Push独立三步，主机与平台启用待完成 |
 
 功能说明于 2026-11-28 按当前工作区核对；最新质量门禁结果见 `.quality/precommit-report.json`（运行后生成）。下文原有实测数字保留为历史记录，不代表最新门禁放行。当前接线与缺口优先查功能总览，未来能力按方案中的“未实施”状态阅读。
 
