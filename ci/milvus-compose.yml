@@ -1,0 +1,26 @@
+# Disposable CI service: embedded etcd + local storage, following standalone_embed.sh.
+# No external MinIO image dependency. Never use this configuration for production.
+name: assistant-ci
+services:
+  milvus:
+    image: milvusdb/milvus:v2.6.25
+    command: [milvus, run, standalone]
+    security_opt: [seccomp:unconfined]
+    environment:
+      ETCD_USE_EMBED: 'true'
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    volumes:
+      - milvus-data:/var/lib/milvus
+      - ./embed-etcd.yml:/milvus/configs/embedEtcd.yaml:ro
+    ports: ['127.0.0.1:${CI_MILVUS_PORT:-19530}:19530']
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:9091/healthz]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+volumes:
+  milvus-data:
