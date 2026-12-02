@@ -39,6 +39,7 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     from .impl.knowledge import LocalDirLoader, SingleFileLoader
     from .impl.llm import EchoChatModel, TemplateChatModel
     from .impl.memory import InProcMemory, NullMemory
+    from .impl.memory_sqlite import SqliteMemory
     from .impl.rerank import DedupCompressor, IdentityCompressor
     from .impl.retriever import DenseOnlyRetriever, HybridRetriever
     from .impl.splitter import FixedSizeSplitter, ParagraphSplitter
@@ -73,6 +74,7 @@ def build_registry(*, with_tricky: bool = False, with_models: bool = True,
     r.register("llm", "echo", EchoChatModel, note="占位：原样回显，无依据")
     # 5 会话
     r.register("memory", "inproc", InProcMemory, note="⚠ 仅开发：进程内存（违反 H1）")
+    r.register("memory", "sqlite", SqliteMemory, note="SQLite：持久化会话记忆，满足 H1")
     r.register("memory", "null", NullMemory, note="不记忆")
     # 6 能力（示例，非真实业务）
     r.register("tool", "query_order_status", OrderStatusTool, note="示例：只读工具")

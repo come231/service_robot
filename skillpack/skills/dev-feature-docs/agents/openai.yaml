@@ -1,0 +1,4 @@
+interface:
+  display_name: "功能说明与索引维护"
+  short_description: "同步功能作用、技术流程、接口数据表、验证证据及总览导航"
+  default_prompt: "使用 $dev-feature-docs 同步功能详情与索引。"

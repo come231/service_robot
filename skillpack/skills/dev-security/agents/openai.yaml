@@ -1,0 +1,4 @@
+interface:
+  display_name: "安全边界与权限测试"
+  short_description: "核对身份、对象权限、文件输入、秘密和工具副作用安全边界"
+  default_prompt: "使用 $dev-security 审查本功能安全与权限边界。"

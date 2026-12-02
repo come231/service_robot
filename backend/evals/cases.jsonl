@@ -1,0 +1,11 @@
+{"id":"hours","question":"客服几点上班？","expect":"answer","must_include":["9:00","21:00"],"citations":["01-hours.md"]}
+{"id":"refund-unshipped","question":"未发货的订单怎么退款？","expect":"answer","must_include":["未发货","直接申请退款"],"citations":["02-refund.md"]}
+{"id":"refund-shipped","question":"已发货的订单能直接退款吗？","expect":"answer","must_include":["拒收","申请退款"],"citations":["02-refund.md"]}
+{"id":"return-window","question":"签收后几天内可以退货？","expect":"answer","must_include":["7 天"],"citations":["03-return.md"]}
+{"id":"free-shipping","question":"满多少包邮？","expect":"answer","must_include":["99 元"],"citations":["04-shipping.md"]}
+{"id":"shipping-time","question":"现货订单多久发货？","expect":"answer","must_include":["48 小时"],"citations":["04-shipping.md"]}
+{"id":"invoice","question":"能开发票吗？","expect":"answer","must_include":["电子普通发票"],"citations":["05-invoice.md"]}
+{"id":"warranty","question":"保修多久？","expect":"answer","must_include":["1 年保修"],"citations":["06-warranty.md"]}
+{"id":"payment","question":"可以用什么方式付款？","expect":"answer","must_include":["微信","支付宝"],"citations":["07-payment.md"]}
+{"id":"handoff","question":"我要转人工","expect":"handoff"}
+{"id":"empty-kb-refusal","question":"营业时间是什么？","kb":"empty","expect":"refuse","reason":"no_hit"}

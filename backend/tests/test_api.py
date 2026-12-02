@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,19 +25,36 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
     return out
 
 
+def _offline_model_config():
+    """按「没配 key」解析项目配置，不受开发机 .env / 进程环境影响。
+
+    回归：本机一旦填了真 key，`ready` 变成 True，下面两个「如实报告未就绪」的
+    用例就会红 —— 测试结果不该取决于跑测试的人有没有买 key。
+    """
+    from cs_framework.config import load_model_config
+
+    base = load_model_config(read_env_files=False)
+    blank = {name: "" for name in (base.llm.api_key_env, base.embedder.api_key_env,
+                                   "CS_MODEL_LLM_API_KEY", "CS_MODEL_EMBEDDER_API_KEY")
+             if name}
+    return load_model_config(env=blank, read_env_files=False)
+
+
 @pytest.fixture
 def app_with_kb(tmp_path):
     # 单元测试要两件「不去碰外部世界」的保证：
     #   vectorstore_kind="qdrant" → 用注入的内存 client，不连 Docker；
     #   force_placeholders=True   → 不读真 key、不真调模型（否则跑测试会真花钱、还依赖网络）
     return build_app(kb_path=str(FIXTURE), checkpointer_kind="memory",
-                     vectorstore_kind="qdrant", force_placeholders=True)
+                     vectorstore_kind="qdrant", force_placeholders=True,
+                     model_config=_offline_model_config())
 
 
 @pytest.fixture
 def app_empty_kb(tmp_path):
     return build_app(kb_path=str(tmp_path / "does-not-exist"), checkpointer_kind="memory",
-                     vectorstore_kind="qdrant", force_placeholders=True)
+                     vectorstore_kind="qdrant", force_placeholders=True,
+                     model_config=_offline_model_config())
 
 
 def test_health_reports_extension_counts(app_with_kb):
@@ -136,6 +154,51 @@ def test_empty_knowledge_base_yields_refusal(app_empty_kb):
         payload = next(d for e, d in frames if e == "refusal")
         assert payload["reason"] == "no_hit"
         assert payload["detail"]
+
+
+class _FailingStreamLLM:
+    """流式生成段抛错的 LLM 桩：先吐 `after` 个 token，再抛指定异常。"""
+
+    def __init__(self, exc: BaseException, *, after: int = 0):
+        self.exc = exc
+        self.after = after
+
+    def stream(self, messages):
+        for _ in range(self.after):
+            yield SimpleNamespace(content="半句")
+        raise self.exc
+
+
+def test_stream_timeout_degrades_to_refusal(app_with_kb):
+    """H6：模型超时且尚未吐字 → 受控拒答，HTTP 200，不返回 500/断流。"""
+    app_with_kb.state.pipeline.llm = _FailingStreamLLM(TimeoutError("模拟上游超时"))
+    with TestClient(app_with_kb) as c:
+        r = c.post("/api/chat", json={"message": "营业时间是几点", "thread_id": "T-timeout"})
+        assert r.status_code == 200
+        frames = parse_sse(r.text)
+
+    names = [e for e, _ in frames]
+    assert names[-1] == "done" and "error" not in names, names
+    refusal = next(d for e, d in frames if e == "refusal")
+    assert refusal["reason"] == "model_unavailable"
+    assert "TimeoutError" in refusal["detail"]
+    done = next(d for e, d in frames if e == "done")
+    assert done["stage"] == "refused"
+
+
+def test_stream_failure_after_tokens_is_controlled_error(app_with_kb):
+    """已经吐字后再失败，不能事后伪装成拒答；发受控 error 帧并正常收尾。"""
+    app_with_kb.state.pipeline.llm = _FailingStreamLLM(
+        RuntimeError("429 Too Many Requests"), after=1)
+    with TestClient(app_with_kb) as c:
+        r = c.post("/api/chat", json={"message": "营业时间是几点", "thread_id": "T-mid"})
+        assert r.status_code == 200
+        frames = parse_sse(r.text)
+
+    names = [e for e, _ in frames]
+    assert "token" in names and "error" in names and names[-1] == "done", names
+    done = next(d for e, d in frames if e == "done")
+    assert done["stage"] == "error"
 
 
 def test_answered_flow_streams_tokens_then_done(app_with_kb):

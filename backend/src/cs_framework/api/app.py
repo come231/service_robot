@@ -19,8 +19,9 @@ from sse_starlette.sse import EventSourceResponse
 from ..graph import build_graph, make_checkpointer
 from ..pipeline import PipelineConfig, RagPipeline
 from ..profiles import build_registry, build_stack
+from ..prompts import PromptLoader
 from ..tools import FunctionRegistry, LocalToolGateway, SkillRegistry
-from . import events
+from . import admin, events
 
 logger = logging.getLogger("cs_framework")
 
@@ -120,6 +121,14 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
     app.state.gateway = gateway
     app.state.stack = stack
     app.state.model_config = stack.model_config if stack else None
+    app.state.prompt_loader = PromptLoader()
+    try:
+        app.state.prompt_loader.load()
+    except Exception:
+        logger.warning("提示词配置加载失败，使用内置默认值", exc_info=True)
+
+    # ── 挂载管理端路由 ────────────────────────────────────────────────
+    app.include_router(admin.router)
 
     def _models_snapshot() -> dict:
         cfg = app.state.model_config
@@ -221,11 +230,17 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
                 payload = getattr(intr, "value", {}) or {}
                 yield emit(events.HANDOFF, reason=payload.get("reason", "转人工"),
                            pack=payload.get("pack", {}))
+                # 记录转人工统计
+                if hasattr(pipeline.memory, "record_handoff"):
+                    pipeline.memory.record_handoff(thread_id)
                 yield emit(events.DONE, stage="handoff")
                 return
 
             phase = result.get("phase")
             if phase == "refuse":
+                # 记录拒答统计
+                if hasattr(pipeline.memory, "record_refusal"):
+                    pipeline.memory.record_refusal(thread_id)
                 yield emit(events.REFUSAL, reason=result.get("refusal_reason"),
                            detail=result.get("refusal_detail"),
                            top_score=result.get("refusal_top_score"))
@@ -240,12 +255,30 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
             if phase == "generate":
                 from ..compat.lc import HumanMessage
 
-                full = []
-                for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
-                    piece = chunk.content if isinstance(chunk.content, str) else ""
-                    if piece:
-                        full.append(piece)
-                        yield emit(events.TOKEN, text=piece)
+                full: list[str] = []
+                try:
+                    for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
+                        piece = chunk.content if isinstance(chunk.content, str) else ""
+                        if piece:
+                            full.append(piece)
+                            yield emit(events.TOKEN, text=piece)
+                except Exception as e:  # noqa: BLE001
+                    # 生成层超时/限流/上游 5xx 不得变成断流或 500（一期验收物 5）。
+                    logger.exception("生成层失败 thread_id=%s", thread_id)
+                    detail = events.safe_error(e)
+                    if full:
+                        # 已经吐过字，不能事后伪装成「拒答」；发受控 error 帧并正常收尾。
+                        pipeline.memory.append(thread_id, "assistant", "[生成中断]")
+                        yield emit(events.ERROR, message=detail)
+                        yield emit(events.DONE, stage="error")
+                    else:
+                        # 一个 token 都没出：按 H6 降级为拒答，客户端仍收到完整 SSE。
+                        pipeline.memory.append(thread_id, "assistant", "[拒答]")
+                        yield emit(events.REFUSAL, reason="model_unavailable",
+                                   detail=detail, top_score=None)
+                        yield emit(events.DONE, stage="refused")
+                    return
+
                 text = "".join(full)
                 pipeline.memory.append(thread_id, "assistant", text)
                 yield emit(events.DONE, stage="answered",

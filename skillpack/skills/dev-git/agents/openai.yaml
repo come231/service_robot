@@ -1,0 +1,4 @@
+interface:
+  display_name: "Git管理与授权提交"
+  short_description: "保护已有工作并管理分支暂存、质量验证、提交及远端授权边界"
+  default_prompt: "使用 $dev-git 检查并管理本次Git变更。"

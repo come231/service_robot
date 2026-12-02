@@ -1,15 +1,37 @@
 # 智能客服框架（单租户 · 可替换可组装）
 
-决策与选型见 `智能客服框架-需求与选型-v3.md`（当前有效版本）。
-模型接入（OpenAI 兼容协议）见 `智能客服框架-模型接入说明.md`。
-调研与可行性依据见 `智能客服核心技术调研报告.md`、`智能客服通用框架可行性分析.md`。
+原客服阶段决策与选型见 [需求与选型 v3](./docs/reference/智能客服框架-需求与选型-v3.md)。
+模型接入（OpenAI 兼容协议）见 [模型接入说明](./docs/reference/智能客服框架-模型接入说明.md)。
+调研与可行性依据见 [核心技术调研](./docs/reference/智能客服核心技术调研报告.md)、[原框架可行性分析](./docs/reference/智能客服通用框架可行性分析.md)。
+
+## 文档与功能导航
+
+| 位置 | 作用 |
+|---|---|
+| [docs/README.md](./docs/README.md) | 文档总入口，区分当前功能、未来方案与参考记录 |
+| [docs/功能分析总览.md](./docs/功能分析总览.md) | 本分支23项功能缩影；F23～F26仍在独立功能分支中 |
+| [docs/func/](./docs/func/) | 一项功能一篇说明，包含作用、实现技术、流程、关联、边界与源码证据 |
+| [docs/reference/](./docs/reference/) | 原根目录的需求、选型、调研、模型接入及 V1 进度；历史结论需对照当前源码 |
+| docs/ 根目录三份通用助手方案 | 通用架构、实施路线、多项目接入与自定义 2D／3D 形象的目标设计，入口见 docs/README |
+| [AGENT.md](./AGENT.md) | 项目 Agent 规则与技能统一入口；AGENTS.md 提供自动发现引用 |
+| [skills/feature-docs/](./skills/feature-docs/SKILL.md) | 功能开发／变更后同步详情、总览缩影和导航的项目技能 |
+| [docs/开发规范.md](./docs/开发规范.md) | 业务梳理、数据库／接口先设计留存、SQL归属、目录命名、SDD与TDD规范 |
+| [scripts/](./scripts/) 与 [提交前检查](./docs/提交前检查.md) | Python测试、构建与从产物启动验收；结果位于被忽略的.quality/ |
+| [skills/precommit-quality/](./skills/precommit-quality/SKILL.md) | 每次提交前三步全部成功才放行的技能；可选.githooks钩子未自动安装 |
+| [skillpack/](./skillpack/README.md) | 可安装的10项中文开发技能、选装安装器与命令速查；独立于本项目业务 |
+| [.workflow/quality.yml](./.workflow/quality.yml) 与 [CI说明](./docs/CI配置说明.md) | PR源提交测试、构建、启动及AI审查评论；Push独立三步，主机与平台启用待完成 |
+
+功能说明于 2026-11-28 按当前工作区核对；最新质量门禁结果见 `.quality/precommit-report.json`（运行后生成）。下文原有实测数字保留为历史记录，不代表最新门禁放行。当前接线与缺口优先查功能总览，未来能力按方案中的“未实施”状态阅读。
+
+提交前执行 `.venv/Scripts/python.exe -X utf8 scripts/precommit_check.py`；真正提交前加 `--require-staged`。测试、构建、启动验收依次全部成功才允许提交；任何失败或跳过均阻断，不自动提交代码。
 
 ```
-backend/    Python 3.12 · FastAPI · LangGraph · Qdrant · 采用 LangChain 公共接口
+backend/    Python 3.12 · FastAPI · LangGraph · Milvus / Qdrant · 采用 LangChain 公共接口
             config/models.toml  生成与向量两层各选一家供应商（OpenAI 兼容协议）
             .env                真 key 放这里（已 gitignore）
 frontend/   原生 Web Component（零构建）· model-viewer 3D 层
-docs 与决策 见根目录各 .md
+docs/       当前功能说明、通用助手方案与原客服参考记录
+skills/     项目内复用流程，统一由 AGENT.md 登记
 ```
 
 ## 跑起来
@@ -24,15 +46,29 @@ cd frontend
 ../.venv/Scripts/python.exe -m http.server 8124
 ```
 
-- 原生 HTML 演示：http://127.0.0.1:8124/demo/plain.html
+- 原生 HTML 演示：http://127.0.0.1:8124/demo/plain.html（**启动器模式**：默认只显示机器人，可自由拖动；点击机器人展开对话，对话卡可拖动标题栏调整相对位置）
 - Vue 3 演示：http://127.0.0.1:8124/demo/vue3/index.html
 - SSE 解析器回归：http://127.0.0.1:8124/demo/test-parser.html
 - 3D 状态机与降级回归：http://127.0.0.1:8124/demo/test-robot.html
+- 启动器开合回归：http://127.0.0.1:8124/demo/test-launcher.html
 
 ```bash
 # 测试
-cd backend && ../.venv/Scripts/python.exe -m pytest -q      # 132 项
+cd backend && ../.venv/Scripts/python.exe -m pytest -q      # 142 项（Milvus 未运行时 138 通过 + 4 跳过）
 ```
+
+## 评测（最小黄金集）
+
+11 条用例覆盖作答 / 拒答 / 转人工 / 引用出处。默认离线（占位模型，不联网、不花钱）：
+
+```bash
+cd backend
+../.venv/Scripts/python.exe -m evals.run          # 离线
+../.venv/Scripts/python.exe -m evals.run --live   # 真实模型（需 .env 里的 key）
+```
+
+逐条输出 PASS/FAIL 与汇总；退出码 `0` 全过、`1` 有失败、`2` 无法开始。
+用例在 `evals/cases.jsonl`，知识库在 `evals/fixtures/kb/`，口径见 `evals/README.md`。
 
 ## 接真实模型与向量库（只差一个 key）
 
@@ -62,11 +98,15 @@ on_unreachable = "fail"            # fail（默认）| memory
 
 | 项 | 状态 |
 |---|---|
-| 后端测试 | **132 通过 / 0 失败** |
+| 后端测试 | **138 通过 / 4 跳过 / 0 失败**（实测；Milvus 容器 `milvus-standalone` 未运行，4 项集成用例跳过，启动后共 142 项） |
+| 黄金评测集 | **11 条：离线 11/11，实时 11/11**（2026-10-19 实测，`evals/run.py`） |
+| 模型超时/限流降级 | 未吐字 → 受控拒答；吐字后失败 → 受控 `error` 帧。两种都保持 HTTP 200、SSE 正常收尾（`tests/test_api.py`） |
 | SSE 解析器回归 | **7 通过 / 0 失败**（真实浏览器内执行） |
 | 3D 状态机与降级回归 | **12 通过 / 0 失败**（真实浏览器内执行，`demo/test-robot.html`） |
+| 启动器开合回归 | **15 通过 / 0 失败**（真实浏览器内执行，`demo/test-launcher.html`） |
 | 端到端 | 浏览器 → SSE → LangGraph → 拒答/作答/转人工，**全部真跑通** |
 | 端到端（真实模型实现） | 真 uvicorn + 真 HTTP + 真 SSE，`token` 流式吐字 → `done` 带 citations |
+| 真实生成模型 | DeepSeek `deepseek-chat`（`check --live` 实测 3.21s）；真实问答端到端：21 个 token 帧 + `done(stage=answered, citations=1, doc_id=faq.md#0)` |
 | 真实向量模型 | 阿里百炼 `text-embedding-v4`（Qwen3-Embedding），实测 dim=1024、2.68s |
 | 真实向量库 | **Milvus 2.6.25**（Docker）：集合 `kb__qwen_text_embedding_v4_1024`，dim 1024 |
 | 3D 形象 | `dist/robot.glb` 已就位并加载成功（83MB / 约 1.5–2.4s）；**无命名动画，四态暂用 CSS 反馈** |
@@ -78,9 +118,10 @@ on_unreachable = "fail"            # fail（默认）| memory
 
 ## 已知缺口（不是「暂时」，是需要你决策）
 
-1. **生成层还没有 key** —— `[active].llm = deepseek`，需要 `DEEPSEEK_API_KEY`；
-   未就绪时按设计退回占位实现（`template` 抽取式）并在 `/api/config` 与日志里如实说明。
-   向量层已接真模型（百炼 Qwen3-Embedding），数据已落 Milvus。
+1. **key 只在本机 `.env`（不入库）** —— 本机已配置 DeepSeek `DEEPSEEK_API_KEY`，
+   生成层实测连通并跑通真实 SSE 问答；新克隆/换机器仍需按上文自行填 key，
+   否则该层按设计退回占位实现（`template` 抽取式）并在 `/api/config` 与日志里如实说明。
+   向量层为百炼 Qwen3-Embedding，数据已落 Milvus。
 2. **模型缺命名动画** —— `dist/robot.glb` 一个命名动画都没有（也没有骨骼），
    所以「说话/思考/出错」目前是 CSS 反馈而非真动画。补上 `Idle` / `Talk`
    后不改代码即自动切换（详见 `frontend/README.md`）。
@@ -88,7 +129,8 @@ on_unreachable = "fail"            # fail（默认）| memory
 3. **拒答目前主要靠「空索引」触发**。默认实现下玩具夹具只有 1 个分块，向量召回几乎总是能返回东西，所以「低置信拒答」几乎不会命中。真实语料 + 阈值标定是二期的事。
 4. **无多租户**（已定为后续迭代，实测资料存于 v3 附录 A）。
 5. **`memory` 默认是进程内存**（`inproc`），违反高并发约束 H1，仅供开发。生产需换成 DB 实现。
-6. **没有评测集**：接上真模型后「答得对不对」仍然只能人工看（v3 风险 #7）。
+6. **评测集仍是最小夹具** —— 已有 11 条黄金集（离线/实时均 11/11，见 `evals/README.md`），
+   但覆盖的是夹具而非真实业务分布；接真实语料后仍需扩充，并据此标定低置信拒答（v3 风险 #7）。
 7. **供应商与向量库尚未热切换**：改配置需重启进程（理由见《模型接入说明》§8）。
 8. **模型本体与参考图未入库**（`Robot/`、`images/`、`frontend/dist/*.glb` 已 gitignore）：
    83MB 单文件进 git 历史后很难清。要入库建议走 Git LFS 或 Release 附件。
