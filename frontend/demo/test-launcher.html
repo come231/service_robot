@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ai-cs-bot 启动器模式回归（浏览器内真实执行）</title>
+<style>
+  body { font: 14px/1.7 system-ui, "Microsoft YaHei", sans-serif; padding: 16px; max-width: 900px; }
+  .box { margin: 12px 0; padding: 10px; border: 1px dashed #cbd5e1; border-radius: 10px; }
+  ai-cs-bot { width: 360px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 10px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>ai-cs-bot 启动器模式回归</h1>
+<p>真实浏览器内断言：默认只显示机器人、点击开合对话、`×` / Esc 收起、公开方法可用，
+以及不设 <code>launcher</code> 时旧布局不变。结果写在 <code>window.__RESULT__</code>。</p>
+
+<div class="box">
+  <div>b1：launcher（加载小模型，验证 3D 层上的点击/拖拽）</div>
+  <ai-cs-bot id="b1" launcher model-src="fixtures/no-anim.glb" load-timeout="5000"></ai-cs-bot>
+</div>
+<div class="box">
+  <div>b2：普通模式（左形象右对话，行为应与旧版一致）</div>
+  <ai-cs-bot id="b2"></ai-cs-bot>
+</div>
+
+<pre id="out">运行中…</pre>
+
+<script type="module">
+import '../dist/ai-cs-bot.js';
+
+const results = [];
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+async function check(name, fn) {
+  try { const detail = await fn(); results.push({ name, ok: true, detail: detail || '' }); }
+  catch (e) { results.push({ name, ok: false, detail: String((e && e.message) || e) }); }
+}
+async function until(fn, timeout = 8000, step = 100) {
+  const t0 = performance.now();
+  while (performance.now() - t0 < timeout) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, step));
+  }
+  throw new Error(`等待超时（${timeout}ms）`);
+}
+const sr = (el) => el.shadowRoot;
+const chatOf = (el) => sr(el).querySelector('.chat');
+const hintOf = (el) => sr(el).querySelector('.launch-hint');
+const robotOf = (el) => sr(el).querySelector('ai-cs-robot');
+const mvOf = (el) => robotOf(el).shadowRoot.querySelector('model-viewer');
+const disp = (el) => getComputedStyle(el).display;
+const ptr = (type, x, y, id = 7) => new PointerEvent(type, {
+  pointerId: id, button: 0, pointerType: 'mouse', bubbles: true, composed: true,
+  clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1,
+});
+
+await customElements.whenDefined('ai-cs-bot');
+const b1 = document.getElementById('b1');
+const b2 = document.getElementById('b2');
+await new Promise((r) => setTimeout(r, 50));   // 等 connectedCallback 与样式生效
+
+await check('launcher：初始只显示 3D 形象，对话面板隐藏', async () => {
+  assert(disp(chatOf(b1)) === 'none', `chat display=${disp(chatOf(b1))}`);
+  assert(disp(sr(b1).querySelector('.avatar')) !== 'none', 'avatar 不应被隐藏');
+  return 'chat=none, avatar 可见';
+});
+
+await check('launcher：初始显示「点击机器人开始对话」提示', async () => {
+  assert(disp(hintOf(b1)) !== 'none', `hint display=${disp(hintOf(b1))}`);
+  assert(hintOf(b1).textContent.includes('点击机器人'), hintOf(b1).textContent);
+  return hintOf(b1).textContent;
+});
+
+await check('launcher：3D 层已加载且关闭了相机控制（拖拽归组件）', async () => {
+  const mv = await until(() => mvOf(b1), 8000);
+  assert(!mv.hasAttribute('camera-controls'),
+         'launcher 模式下 model-viewer 不应有 camera-controls');
+  assert(getComputedStyle(mv).pointerEvents === 'none',
+         `model-viewer pointer-events=${getComputedStyle(mv).pointerEvents}（应交给组件处理拖拽）`);
+  return 'model-viewer 已创建，无 camera-controls，且不抢指针事件';
+});
+
+await check('launcher：形象具备按钮语义且 aria-expanded=false', async () => {
+  const r = robotOf(b1);
+  assert(r.getAttribute('role') === 'button', `role=${r.getAttribute('role')}`);
+  assert(r.getAttribute('tabindex') === '0', `tabindex=${r.getAttribute('tabindex')}`);
+  assert(r.getAttribute('aria-expanded') === 'false', `aria-expanded=${r.getAttribute('aria-expanded')}`);
+  return 'role=button, aria-expanded=false';
+});
+
+await check('点击 3D 形象 → 对话展开', async () => {
+  robotOf(b1).click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert(b1.chatOpen === true, 'chatOpen 仍为 false');
+  assert(b1.hasAttribute('open'), 'host 上没打 open');
+  assert(disp(chatOf(b1)) === 'flex', `chat display=${disp(chatOf(b1))}`);
+  assert(disp(hintOf(b1)) === 'none', '展开后提示应隐藏');
+  assert(robotOf(b1).getAttribute('aria-expanded') === 'true', 'aria-expanded 未更新');
+  return 'chat=flex, hint 隐藏';
+});
+
+await check('拖动对话卡标题栏 → 对话卡单独移动，机器人不动', async () => {
+  const chat = chatOf(b1), panel = sr(b1).querySelector('.panel');
+  const c0 = chat.getBoundingClientRect(), p0 = panel.getBoundingClientRect();
+  const header = sr(b1).querySelector('.chat header');
+  header.dispatchEvent(ptr('pointerdown', c0.left + 40, c0.top + 18));
+  header.dispatchEvent(ptr('pointermove', c0.left + 60, c0.top + 78));
+  assert(b1.hasAttribute('data-chat-dragging'), '拖动中没有 data-chat-dragging');
+  header.dispatchEvent(ptr('pointerup', c0.left + 60, c0.top + 78));
+  await new Promise((r) => setTimeout(r, 30));
+  const c1 = chat.getBoundingClientRect(), p1 = panel.getBoundingClientRect();
+  assert(Math.abs((c1.left - c0.left) - 20) < 3, `left 位移异常：${c0.left}→${c1.left}`);
+  assert(Math.abs((c1.top - c0.top) - 60) < 3, `top 位移异常：${c0.top}→${c1.top}`);
+  assert(Math.abs(p1.left - p0.left) < 1 && Math.abs(p1.top - p0.top) < 1,
+         `机器人不应移动：${p0.left},${p0.top}→${p1.left},${p1.top}`);
+  assert(b1.chatOpen, '拖动对话卡不应关闭对话');
+  assert(!b1.hasAttribute('data-chat-dragging'), 'pointerup 后 data-chat-dragging 未移除');
+  return `chat ${Math.round(c0.left)},${Math.round(c0.top)}→${Math.round(c1.left)},${Math.round(c1.top)}`;
+});
+
+await check('拖动机器人 → 对话卡保持相对位置一起移动', async () => {
+  const chat = chatOf(b1), panel = sr(b1).querySelector('.panel'), robot = robotOf(b1);
+  const c0 = chat.getBoundingClientRect(), p0 = panel.getBoundingClientRect();
+  robot.dispatchEvent(ptr('pointerdown', 300, 300));
+  robot.dispatchEvent(ptr('pointermove', 260, 275));
+  robot.dispatchEvent(ptr('pointerup', 260, 275));
+  await new Promise((r) => setTimeout(r, 30));
+  const c1 = chat.getBoundingClientRect(), p1 = panel.getBoundingClientRect();
+  const dx = p1.left - p0.left, dy = p1.top - p0.top;
+  assert(dx < -30 || dy < -15, `机器人没有移动：${p0.left},${p0.top}→${p1.left},${p1.top}`);
+  assert(Math.abs((c1.left - c0.left) - dx) < 2 && Math.abs((c1.top - c0.top) - dy) < 2,
+         `对话卡没跟上：chat Δ=${c1.left - c0.left},${c1.top - c0.top} panel Δ=${dx},${dy}`);
+  return `panel Δ=${Math.round(dx)},${Math.round(dy)}，chat 同步`;
+});
+
+await check('点击 × 收起对话', async () => {
+  sr(b1).querySelector('.close').click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert(b1.chatOpen === false, 'chatOpen 仍为 true');
+  assert(disp(chatOf(b1)) === 'none', `chat display=${disp(chatOf(b1))}`);
+  return '已收起';
+});
+
+await check('openChat() / closeChat() 公开方法可用', async () => {
+  b1.openChat();
+  assert(b1.chatOpen === true, 'openChat 未生效');
+  b1.closeChat();
+  assert(b1.chatOpen === false, 'closeChat 未生效');
+  return '两个方法均生效';
+});
+
+await check('Esc 收起对话', async () => {
+  b1.openChat();
+  assert(b1.chatOpen === true, '前置展开失败');
+  sr(b1).querySelector('input').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+  assert(b1.chatOpen === false, 'Esc 未收起对话');
+  return 'Esc 生效';
+});
+
+await check('键盘 Enter 可展开对话（形象获得焦点时）', async () => {
+  robotOf(b1).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert(b1.chatOpen === true, 'Enter 未展开');
+  return 'Enter 生效';
+});
+
+await check('拖动 3D 形象 → 位置改变，且不会误开对话', async () => {
+  b1.closeChat();
+  const panel = sr(b1).querySelector('.panel');
+  const before = panel.getBoundingClientRect();
+  const pe = (type, x, y) => new PointerEvent(type, {
+    pointerId: 7, button: 0, pointerType: 'mouse', bubbles: true, composed: true,
+    clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1,
+  });
+  // 事件打在 model-viewer 上（真实用户按的就是 3D 画布），验证能冒泡到组件
+  const mv = await until(() => mvOf(b1), 8000);
+  mv.dispatchEvent(pe('pointerdown', 300, 300));
+  mv.dispatchEvent(pe('pointermove', 360, 345));
+  assert(b1.hasAttribute('data-dragging'), '拖动中没有 data-dragging');
+  mv.dispatchEvent(pe('pointerup', 360, 345));
+  await new Promise((res) => setTimeout(res, 30));
+  const after = panel.getBoundingClientRect();
+  assert(Math.abs(after.left - before.left) > 40 || Math.abs(after.top - before.top) > 30,
+         `位置没有变化：${before.left},${before.top} → ${after.left},${after.top}`);
+  assert(!b1.hasAttribute('data-dragging'), 'pointerup 后 data-dragging 未移除');
+  assert(b1.chatOpen === false, '拖动不应打开对话');
+  return `left ${Math.round(before.left)}→${Math.round(after.left)}, top ${Math.round(before.top)}→${Math.round(after.top)}`;
+});
+
+await check('拖动结束后的 click 被抑制，稍后点击恢复正常', async () => {
+  robotOf(b1).click();                       // 紧跟 pointerup 的 click
+  assert(b1.chatOpen === false, '拖动后的 click 仍打开了对话');
+  await new Promise((res) => setTimeout(res, 450));
+  robotOf(b1).click();
+  assert(b1.chatOpen === true, '抑制窗口结束后点击应正常打开');
+  b1.closeChat();
+  return '抑制窗口约 400ms';
+});
+
+await check('launcher：宿主直接调用 send() 会自动展开对话', async () => {
+  b1.closeChat();
+  assert(b1.chatOpen === false, '前置收起失败');
+  const p = b1.send('测试');
+  assert(b1.chatOpen === true, 'send 未展开对话');
+  await p;                                   // 没配 endpoint，会立即返回
+  return '已自动展开';
+});
+
+await check('普通模式：对话默认可见，点击形象不改变状态', async () => {
+  assert(disp(chatOf(b2)) === 'flex', `chat display=${disp(chatOf(b2))}`);
+  assert(disp(hintOf(b2)) === 'none', '普通模式不该有启动提示');
+  assert(!robotOf(b2).hasAttribute('role'), '普通模式不该给形象加按钮语义');
+  const before = b2.hasAttribute('open');
+  robotOf(b2).click();
+  assert(b2.hasAttribute('open') === before, '普通模式不应响应点击');
+  return '旧布局不受影响';
+});
+
+const pass = results.filter((r) => r.ok).length;
+const fail = results.length - pass;
+window.__RESULT__ = { total: results.length, pass, fail, results };
+
+document.getElementById('out').innerHTML = results
+  .map((r) => `${r.ok ? '✅' : '❌'} ${r.name}${r.detail ? '  — ' + r.detail : ''}`)
+  .join('\n') + `\n\n合计：${pass} 通过 / ${fail} 失败`;
+</script>
+</body>
+</html>

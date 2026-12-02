@@ -1,0 +1,4 @@
+interface:
+  display_name: "提交前三阶段门禁"
+  short_description: "严格依次通过测试、构建和产物启动验收后才允许授权提交"
+  default_prompt: "使用 $dev-quality-gate 执行提交前三阶段检查。"

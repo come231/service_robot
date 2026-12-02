@@ -206,6 +206,26 @@ def test_show_cli_does_not_print_the_key(tmp_path, capsys):
     assert "阿尔法" in out and "未就绪" in out
 
 
+def test_show_cli_survives_non_utf8_stdout(tmp_path, monkeypatch):
+    """Windows GBK 控制台/管道下 `show` 必须仍能输出。
+
+    回归：stdout 被重定向时 Python 按 locale（简体中文 Windows = gbk）编码，
+    打印 ⚠/✅ 会抛 UnicodeEncodeError —— 用户看到 traceback，而不是「哪层没就绪」。
+    """
+    import io
+    import sys as _sys
+
+    p = write_toml(tmp_path, TWO_PROVIDERS)       # 没配 key → 一定会打印 ⚠
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="gbk", newline="")
+    monkeypatch.setattr(_sys, "stdout", stream)
+
+    assert main(["--config", str(p), "show"]) == 0
+    stream.flush()
+    out = raw.getvalue().decode("utf-8")
+    assert "未就绪" in out and "⚠" in out
+
+
 # ── 切换与写回 ──────────────────────────────────────────────────────────────
 def test_use_switches_provider_and_stays_loadable(tmp_path):
     p = write_toml(tmp_path, "# 顶部注释\n" + TWO_PROVIDERS + "\n# 底部注释\n")

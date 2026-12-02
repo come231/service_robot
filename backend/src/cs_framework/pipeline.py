@@ -25,7 +25,8 @@ class PipelineConfig:
     vectorstore: str = "qdrant"
     reranker: str = "identity"
     llm: str = "template"
-    memory: str = "inproc"
+    memory: str = "sqlite"
+    min_score: float | None = None   # 拒答分数阈值，None=不做分数判定
 
 
 @dataclass
@@ -86,6 +87,7 @@ class RagPipeline:
         self.reranker = registry.create("reranker", config.reranker, **self.reranker_kwargs)
         self.llm = registry.create("llm", config.llm, **self.llm_kwargs)
         self.memory = registry.create("memory", config.memory, **self.memory_kwargs)
+        self.min_score = config.min_score
 
     # ── 自描述（含存储后端）──────────────────────────────────────────────
     def describe(self) -> dict:
@@ -185,9 +187,6 @@ class RagPipeline:
                            top_score=hits[0].score)
         return None
 
-    min_score: float | None = None
-
-    # ── 作答 ────────────────────────────────────────────────────────────
     def answer(self, query: str, *, skill: SkillSpec | None = None) -> Answer | Refusal:
         hits = self.retrieve(query)
         refused = self.judge(hits)

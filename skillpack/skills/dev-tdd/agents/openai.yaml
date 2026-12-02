@@ -1,0 +1,4 @@
+interface:
+  display_name: "TDD测试驱动开发"
+  short_description: "围绕公共行为逐切片执行失败测试、最小实现和绿色回归验证"
+  default_prompt: "使用 $dev-tdd 按测试驱动方式开发这个功能。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目开发规范"
+  short_description: "按实际项目完善目录命名、代码边界、测试分层与安全交付规则"
+  default_prompt: "使用 $dev-standards 完善项目开发规范。"

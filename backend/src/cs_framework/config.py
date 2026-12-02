@@ -686,7 +686,26 @@ def _print_check(cfg: ModelConfig, *, live: bool, only: str | None) -> int:
     return 1 if failures else 0
 
 
+def _configure_stdio() -> None:
+    """让 CLI 输出在非 UTF-8 控制台/管道（如 Windows GBK、CI 捕获）下也不崩。
+
+    `show` 会打印 ✅/⚠/✗。stdout 被重定向时 Python 按 locale 编码（简体中文
+    Windows 上是 gbk），这些字符直接触发 UnicodeEncodeError —— 用户看到的是
+    traceback，而不是「哪一层没就绪」。改 UTF-8 输出，控制台本身（PEP 528）
+    不受影响；不支持 reconfigure 的流（pytest 捕获）原样跳过。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(prog="python -m cs_framework.config",
                                 description="模型接入配置（OpenAI 兼容协议）")
     sub = ap.add_subparsers(dest="cmd")

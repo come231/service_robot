@@ -1,0 +1,4 @@
+interface:
+  display_name: "数据库与接口设计"
+  short_description: "先设计数据表、建表SQL、接口契约、迁移及异常恢复边界"
+  default_prompt: "使用 $dev-data-api 先完成数据库与接口设计。"
