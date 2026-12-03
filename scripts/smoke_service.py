@@ -106,10 +106,22 @@ if reopened.get(scope, run.id) != done:
     raise RuntimeError('Run snapshot did not survive reopen')
 if [event.seq for event in reopened.events(scope, run.id)] != [1, 2, 3]:
     raise RuntimeError('Run event replay is incomplete')
+import asyncio
+from cs_framework.runtimes.contracts import RuntimeInvocation, stream_runtime
+from cs_framework.runtimes.mock import MockRuntime
+async def check_runtime():
+    task = RuntimeInvocation('mock-smoke', scope, RunRequest('hello', 'mock'))
+    events = [event async for event in stream_runtime(MockRuntime(('a', 'b')), task)]
+    if [event.event_type for event in events] != ['message.delta', 'message.delta', 'message.completed', 'run.succeeded']:
+        raise RuntimeError('Packaged mock runtime event contract failed')
+    if events[-2].payload != {'text': 'ab'}:
+        raise RuntimeError('Packaged mock runtime text completion failed')
+asyncio.run(check_runtime())
 '''
         run_command([sys.executable, '-c', run_probe], cwd=runtime, env=env,
                     log_path=output / 'run-storage.log', timeout=30)
         checks.append('run-event-persistence')
+        checks.append('mock-runtime-contract')
 
         def launch(command, label, environment=env):
             log = handles.enter_context((output / f"{label}.log").open("w", encoding="utf-8"))

@@ -1,0 +1,1 @@
+-- No DDL. RuntimeAdapter is a Python contract; F28 owns run/event persistence.
