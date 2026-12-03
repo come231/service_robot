@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
+from starlette.concurrency import run_in_threadpool
 
 from ..graph import build_graph, make_checkpointer
 from ..pipeline import PipelineConfig, RagPipeline
@@ -22,6 +23,7 @@ from ..profiles import build_registry, build_stack
 from ..prompts import PromptLoader
 from ..tools import FunctionRegistry, LocalToolGateway, SkillRegistry
 from . import admin, events
+from .streaming import stream_in_threadpool
 
 logger = logging.getLogger("cs_framework")
 
@@ -51,7 +53,7 @@ def _make_lifespan(pipeline, kb_path: str):
     @asynccontextmanager
     async def lifespan(app):
         try:
-            report = pipeline.index([kb_path])
+            report = await run_in_threadpool(pipeline.index, [kb_path])
             app.state.index_report = {"documents": report.documents, "chunks": report.chunks,
                                       "sources": report.sources}
             app.state.index_error = None
@@ -208,8 +210,8 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
         if not req.message.strip():
             raise HTTPException(400, "message 不能为空")
         thread_id = req.thread_id or str(uuid.uuid4())
-        history = pipeline.memory.history(thread_id)
-        pipeline.memory.append(thread_id, "user", req.message)
+        history = await run_in_threadpool(pipeline.memory.history, thread_id)
+        await run_in_threadpool(pipeline.memory.append, thread_id, "user", req.message)
         cfg = {"configurable": {"thread_id": thread_id}}
         state = {"thread_id": thread_id, "query": req.message,
                  "history": [list(h) for h in history]}
@@ -220,7 +222,7 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
         async def gen():
             try:
-                result = graph.invoke(state, cfg)
+                result = await run_in_threadpool(graph.invoke, state, cfg)
             except Exception as e:  # 任何内部异常都不得变成 500
                 logger.exception("chat 处理失败 thread_id=%s", thread_id)
                 yield emit(events.ERROR, message=events.safe_error(e))
@@ -233,7 +235,7 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
                            pack=payload.get("pack", {}))
                 # 记录转人工统计
                 if hasattr(pipeline.memory, "record_handoff"):
-                    pipeline.memory.record_handoff(thread_id)
+                    await run_in_threadpool(pipeline.memory.record_handoff, thread_id)
                 yield emit(events.DONE, stage="handoff")
                 return
 
@@ -241,11 +243,11 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
             if phase == "refuse":
                 # 记录拒答统计
                 if hasattr(pipeline.memory, "record_refusal"):
-                    pipeline.memory.record_refusal(thread_id)
+                    await run_in_threadpool(pipeline.memory.record_refusal, thread_id)
                 yield emit(events.REFUSAL, reason=result.get("refusal_reason"),
                            detail=result.get("refusal_detail"),
                            top_score=result.get("refusal_top_score"))
-                pipeline.memory.append(thread_id, "assistant", "[拒答]")
+                await run_in_threadpool(pipeline.memory.append, thread_id, "assistant", "[拒答]")
                 yield emit(events.DONE, stage="refused")
                 return
 
@@ -258,7 +260,9 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
                 full: list[str] = []
                 try:
-                    for chunk in pipeline.llm.stream([HumanMessage(content=result["prompt"])]):
+                    async for chunk in stream_in_threadpool(
+                        lambda: pipeline.llm.stream([HumanMessage(content=result["prompt"])])
+                    ):
                         piece = chunk.content if isinstance(chunk.content, str) else ""
                         if piece:
                             full.append(piece)
@@ -269,19 +273,19 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
                     detail = events.safe_error(e)
                     if full:
                         # 已经吐过字，不能事后伪装成「拒答」；发受控 error 帧并正常收尾。
-                        pipeline.memory.append(thread_id, "assistant", "[生成中断]")
+                        await run_in_threadpool(pipeline.memory.append, thread_id, "assistant", "[生成中断]")
                         yield emit(events.ERROR, message=detail)
                         yield emit(events.DONE, stage="error")
                     else:
                         # 一个 token 都没出：按 H6 降级为拒答，客户端仍收到完整 SSE。
-                        pipeline.memory.append(thread_id, "assistant", "[拒答]")
+                        await run_in_threadpool(pipeline.memory.append, thread_id, "assistant", "[拒答]")
                         yield emit(events.REFUSAL, reason="model_unavailable",
                                    detail=detail, top_score=None)
                         yield emit(events.DONE, stage="refused")
                     return
 
                 text = "".join(full)
-                pipeline.memory.append(thread_id, "assistant", text)
+                await run_in_threadpool(pipeline.memory.append, thread_id, "assistant", text)
                 yield emit(events.DONE, stage="answered",
                            citations=result.get("citations", []))
                 return
@@ -296,10 +300,10 @@ def build_app(*, kb_path: str = "tests/fixtures/toy_kb",
 
         cfg = {"configurable": {"thread_id": req.thread_id}}
         try:
-            result = graph.invoke(Command(resume=req.reply), cfg)
+            result = await run_in_threadpool(graph.invoke, Command(resume=req.reply), cfg)
         except Exception as e:
             raise HTTPException(400, f"恢复失败：{type(e).__name__}: {e}") from e
-        pipeline.memory.append(req.thread_id, "agent", req.reply)
+        await run_in_threadpool(pipeline.memory.append, req.thread_id, "agent", req.reply)
         return {"ok": True, "phase": result.get("phase"),
                 "handoff": result.get("handoff")}
 
