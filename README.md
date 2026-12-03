@@ -9,7 +9,7 @@
 | 位置 | 作用 |
 |---|---|
 | [docs/README.md](./docs/README.md) | 文档总入口，区分当前功能、未来方案与参考记录 |
-| [docs/功能分析总览.md](./docs/功能分析总览.md) | 当前 23 项功能的状态、难度、亮点缩影和组合业务流程；每项链接详情 |
+| [docs/功能分析总览.md](./docs/功能分析总览.md) | 当前25项功能的状态、难度、亮点缩影和组合业务流程；每项链接详情 |
 | [docs/func/](./docs/func/) | 一项功能一篇说明，包含作用、实现技术、流程、关联、边界与源码证据 |
 | [docs/reference/](./docs/reference/) | 原根目录的需求、选型、调研、模型接入及 V1 进度；历史结论需对照当前源码 |
 | docs/ 根目录三份通用助手方案 | 通用架构、实施路线、多项目接入与自定义 2D／3D 形象的目标设计，入口见 docs/README |
@@ -20,6 +20,7 @@
 | [skills/precommit-quality/](./skills/precommit-quality/SKILL.md) | 每次提交前三步全部成功才放行的技能；可选.githooks钩子未自动安装 |
 | [skillpack/](./skillpack/README.md) | 可安装的10项中文开发技能、选装安装器与命令速查；独立于本项目业务 |
 | [.github/workflows/quality.yml](./.github/workflows/quality.yml) 与 [CI说明](./docs/CI配置说明.md) | GitHub PR／Push三步检查、隔离Milvus及证据归档；Copilot评论由平台规则独立触发 |
+| [docs/开发批次-M1.md](./docs/开发批次-M1.md) | 通用运行内核的分批实现顺序；首项运行/事件仓储基础，后续接入Runtime、v1与宿主 |
 
 功能说明于 2026-11-28 按当前工作区核对；最新质量门禁结果见 `.quality/precommit-report.json`（运行后生成）。下文原有实测数字保留为历史记录，不代表最新门禁放行。当前接线与缺口优先查功能总览，未来能力按方案中的“未实施”状态阅读。
 

@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 import uuid
 import zipfile
 
-from quality_common import ROOT, write_json
+from quality_common import ROOT, run_command, write_json
 
 
 def unpack_verified(archive, target):
@@ -90,6 +90,26 @@ def run(root=ROOT, output=None, archive=None):
                    PYTHONPATH=os.pathsep.join([str(package / "backend/src"), str(package / "scripts")]))
         env.pop("QUALITY_EMPTY_KB", None)
         processes = []
+
+        run_probe = '''
+from cs_framework.domain.runs import RunScope, RunRequest
+from cs_framework.persistence.run_store import SqliteRunStore
+scope = RunScope('smoke', 'assistant', 'user', 'conversation')
+store = SqliteRunStore('runtime.sqlite3')
+run, created = store.create(scope, RunRequest('hello', 'builtin'), 'smoke-key')
+if not created:
+    raise RuntimeError('Fresh smoke run was not created')
+running = store.transition(scope, run.id, 'running', expected_version=1)
+done = store.transition(scope, run.id, 'succeeded', expected_version=running.version)
+reopened = SqliteRunStore('runtime.sqlite3')
+if reopened.get(scope, run.id) != done:
+    raise RuntimeError('Run snapshot did not survive reopen')
+if [event.seq for event in reopened.events(scope, run.id)] != [1, 2, 3]:
+    raise RuntimeError('Run event replay is incomplete')
+'''
+        run_command([sys.executable, '-c', run_probe], cwd=runtime, env=env,
+                    log_path=output / 'run-storage.log', timeout=30)
+        checks.append('run-event-persistence')
 
         def launch(command, label, environment=env):
             log = handles.enter_context((output / f"{label}.log").open("w", encoding="utf-8"))

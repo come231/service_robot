@@ -73,6 +73,11 @@ def run(root=ROOT, output=None):
         if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
             raise RuntimeError(f"Untrusted build path: {path}")
         payloads[path.relative_to(root).as_posix()] = path.read_bytes()
+    # Canonical DDL lives with its feature design; generate the runtime resource.
+    run_schema = root / 'docs/func/F28-run-event-store/schema.sql'
+    if run_schema.is_symlink() or not run_schema.resolve().is_relative_to(root.resolve()):
+        raise RuntimeError('Untrusted run schema path')
+    payloads['backend/src/cs_framework/persistence/run_store.sql'] = run_schema.read_bytes()
     manifest = {"schema_version": 1, "format": "source-static-zip", "dependencies_bundled": False,
                 "files": {name: hashlib.sha256(data).hexdigest() for name, data in sorted(payloads.items())}}
     archive = output / "application.zip"
